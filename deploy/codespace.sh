@@ -33,7 +33,21 @@ export MONGODB_DB="${DEMO_MONGODB_DB:-citelens_demo}" QDRANT_COLLECTION="${DEMO_
 echo "1/3  MongoDB Atlas must allow this address: $(curl -s --max-time 10 https://checkip.amazonaws.com || echo unknown)"
 if $rebuild || ! docker image inspect citelens >/dev/null 2>&1; then
   echo "2/3  Building the app (5-15 minutes the first time)"
-  docker build -t citelens .
+  # the machine's own network is more reliable here than Docker's; failed downloads resume from the last finished step
+  built=false
+  for attempt in 1 2 3; do
+    if docker build --network=host -t citelens .; then built=true; break; fi
+    echo "Build attempt $attempt failed."
+    if [ "$attempt" -lt 3 ]; then echo "Trying again in 20 seconds."; sleep 20; fi
+  done
+  if ! $built; then
+    echo "The build failed 3 times. Connection check:"
+    curl -s -o /dev/null --max-time 20 -w "  pypi.org: %{http_code} in %{time_total}s
+" https://pypi.org/simple/filelock/ || true
+    curl -s -o /dev/null --max-time 20 -w "  files.pythonhosted.org: %{http_code} in %{time_total}s
+" https://files.pythonhosted.org/ || true
+    exit 1
+  fi
 else
   echo "2/3  Using the existing build"
 fi
