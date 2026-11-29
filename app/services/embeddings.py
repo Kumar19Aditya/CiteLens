@@ -8,6 +8,7 @@ import asyncio
 import logging
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 
 import torch
 from huggingface_hub import hf_hub_download
@@ -46,7 +47,8 @@ class BGEM3:
         self.sparse_linear = None
         if settings.ENABLE_SPARSE:
             try:
-                path = hf_hub_download(settings.EMBEDDING_MODEL, "sparse_linear.pt")
+                local = Path(settings.EMBEDDING_MODEL) / "sparse_linear.pt"
+                path = str(local) if local.exists() else hf_hub_download(settings.EMBEDDING_MODEL, "sparse_linear.pt")
                 lin = torch.nn.Linear(self.model.config.hidden_size, 1)
                 lin.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
                 if self.device.type == "cuda":

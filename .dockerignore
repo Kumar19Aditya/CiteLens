@@ -1,0 +1,11 @@
+# allow-list: nothing else (especially .env) can enter the image
+*
+!app
+!frontend
+!deploy/fetch_model.py
+!deploy/warm.py
+!requirements.txt
+!requirements-docling.txt
+**/__pycache__
+**/*.pyc
+**/.env*

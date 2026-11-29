@@ -88,6 +88,12 @@ async def grounded_answer(ctx: AgentContext, question: str, context: str) -> tup
     return answer, grounded, models, warnings
 
 
+def _question(ctx: AgentContext) -> str:
+    """The rewritten question is only needed to resolve references to earlier turns; otherwise
+    answer the user's own words, since a rewrite can add details the user never asked for."""
+    return (ctx.route.standalone_query or ctx.question) if ctx.history else ctx.question
+
+
 async def contextual(ctx: AgentContext) -> AgentResult:
     r = ctx.route
     doc_ids = [d["_id"] for d in ctx.target_docs]
@@ -109,7 +115,7 @@ async def contextual(ctx: AgentContext) -> AgentResult:
     context = retrieval.format_sources(sources)
     await ctx.emit("step", {"step": "answering", "sources": len(sources)})
     try:
-        answer, grounded, models, warnings = await grounded_answer(ctx, r.standalone_query or ctx.question, context)
+        answer, grounded, models, warnings = await grounded_answer(ctx, _question(ctx), context)
     except llm.LLMUnavailable:
         # never fail silently: return the most relevant passages verbatim
         top = sources[:3]
@@ -181,7 +187,7 @@ async def page_content(ctx: AgentContext) -> AgentResult:
     context = retrieval.format_sources(sources)
     await ctx.emit("step", {"step": "answering"})
     try:
-        answer, grounded, models, warnings = await grounded_answer(ctx, r.standalone_query or ctx.question, context)
+        answer, grounded, models, warnings = await grounded_answer(ctx, _question(ctx), context)
     except llm.LLMUnavailable:
         parts = [f"### Page {p['page_number']}\n\n{p.get('text', '')}" for _, ps in loaded for p in ps]
         return AgentResult(answer=f"{LLM_DOWN_MESSAGE}\n\nHere is the page text:\n\n" + "\n\n".join(parts),

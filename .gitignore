@@ -17,3 +17,8 @@ storage/
 
 # local tests
 tests/
+
+# cloudflare
+node_modules/
+.wrangler/
+.dev.vars*

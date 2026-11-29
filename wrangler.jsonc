@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "citelens",
+  "main": "deploy/worker.js",
+  "compatibility_date": "2026-11-28",
+  "containers": [
+    {
+      "class_name": "AppContainer",
+      "scheduling_policy": "durable_object",
+      "images": { "base": { "dockerfile": "./Dockerfile" } }
+    }
+  ],
+  "durable_objects": { "bindings": [{ "name": "APP", "class_name": "AppContainer" }] },
+  "exports": { "AppContainer": { "type": "durable-object", "storage": "sqlite" } },
+  "observability": { "enabled": true }
+}

@@ -115,7 +115,7 @@ JSON schema:
  "reference_document": str|null (fact_check: the document used as ground truth),
  "target_language": str|null,
  "translate_target": "document"|"last_answer",
- "standalone_query": str (the question rewritten to be self-contained using the conversation; same language as the user),
+ "standalone_query": str (the question made self-contained by resolving references to the conversation; same language as the user. Never add names, dates, years or topics that are in neither the message nor the conversation. If nothing needs resolving, repeat the message unchanged),
  "search_queries": [str] (1-3 diverse search queries for retrieval, include an English one if the question is not English),
  "raw_text": bool (user wants the verbatim text of a page),
  "history_mode": "list_questions"|"query",

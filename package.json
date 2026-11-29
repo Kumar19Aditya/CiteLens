@@ -1,0 +1,16 @@
+{
+  "name": "citelens",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "deploy": "node deploy/deploy.mjs",
+    "logs": "wrangler tail"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.169.1"
+  }
+}

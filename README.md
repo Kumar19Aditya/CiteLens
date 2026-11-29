@@ -23,6 +23,21 @@ The web app is at http://localhost:8000 and the API docs at http://localhost:800
 
 **Before hosting publicly:** there is no login yet. Anyone who can open the URL can read, upload and delete documents. Keep it private or put authentication in front of it.
 
+## Deploy to Cloudflare
+
+Frontend and backend run together in one container, behind a password. Needs the Workers Paid plan, Docker running, and Node 22.12 or newer.
+
+```bash
+npm install          # once
+npm run deploy       # every time
+```
+
+`npm run deploy` builds the image, deploys it and uploads the secrets from `.env` (including `APP_PASSWORD`). The first run opens the browser to log in to Cloudflare.
+
+- **MongoDB Atlas:** Cloudflare does not document fixed outgoing IP addresses, so Network Access must allow `0.0.0.0/0`. Use a strong, unique database password.
+- **Sleep:** the container stops after 20 idle minutes and the next visit wakes it. Unfinished document processing resumes then.
+- **Limits:** uploads up to 95 MB. Size and idle time are set at the top of `deploy/worker.js`.
+
 ## Frontend
 
 FastAPI serves the web UI from `frontend/` at http://localhost:8000/. It's plain JavaScript (ES modules), so there's no build step. Edit a file and refresh the page.

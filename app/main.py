@@ -34,10 +34,16 @@ async def _connect() -> None:
             await asyncio.sleep(15)
 
 
+def _log_warm(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception():
+        log.error("The embedding model could not be loaded; search will not work", exc_info=task.exception())
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # warm the embedding model in the background so the first request isn't slow
-    asyncio.create_task(asyncio.to_thread(embeddings.embedder.ensure_loaded))
+    warm = asyncio.create_task(asyncio.to_thread(embeddings.embedder.ensure_loaded))
+    warm.add_done_callback(_log_warm)
     await ingestion.start_workers(settings.INGEST_WORKERS)
     setup = asyncio.create_task(_connect())
     if not settings.GROQ_API_KEY:
@@ -52,7 +58,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title=settings.APP_NAME, version="1.0.0", lifespan=lifespan,
               description="Agentic, grounded Q&A over very long documents (MongoDB + Qdrant + BGE-M3 + Groq).")
-app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials="*" not in settings.cors_origins,
                    allow_methods=["*"], allow_headers=["*"])
 
 app.include_router(projects.router, prefix=settings.API_PREFIX)
@@ -73,6 +79,11 @@ async def mongo_down(request: Request, exc: ConnectionFailure):
 async def unhandled(request: Request, exc: Exception):
     log.exception("Unhandled error on %s", request.url.path)
     return JSONResponse(status_code=500, content={"detail": "Internal server error", "error": type(exc).__name__})
+
+
+@app.get("/livez", tags=["health"], include_in_schema=False)
+async def livez():
+    return {"ok": True}  # cheap readiness check that does not touch the databases
 
 
 @app.get("/health", tags=["health"])
