@@ -89,7 +89,7 @@ export class AppContainer extends DurableObject {
       if (info?.image && info.image !== c.images.base) await c.destroy();
     }
     if (!c.running) {
-      const env = {};
+      const env = { REQUIRE_PASSWORD: 'false' }; // this Worker already checks the password
       for (const k of [...SECRETS, ...OPTIONAL]) if (this.env[k]) env[k] = String(this.env[k]);
       c.start({ image: c.images.base, instance: INSTANCE, enableInternet: true, env });
     }

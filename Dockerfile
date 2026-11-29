@@ -23,7 +23,7 @@ RUN python deploy/warm.py
 
 ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
     EMBEDDING_MODEL=/models/bge-m3 DOCLING_PYTHON=/usr/local/bin/python DOCLING_THREADS=2 \
-    MAX_UPLOAD_MB=95 CORS_ORIGINS=https://same-origin.invalid
+    MAX_UPLOAD_MB=95 REQUIRE_PASSWORD=true CORS_ORIGINS=https://same-origin.invalid
 RUN useradd --create-home app && mkdir -p /srv/storage && chown app /srv/storage
 USER app
 # same checks again as the real user, with downloads disabled

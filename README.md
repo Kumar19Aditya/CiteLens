@@ -23,6 +23,14 @@ The web app is at http://localhost:8000 and the API docs at http://localhost:800
 
 **Before hosting publicly:** there is no login yet. Anyone who can open the URL can read, upload and delete documents. Keep it private or put authentication in front of it.
 
+## Share a demo with GitHub Codespaces
+
+1. GitHub > Settings > Codespaces > Secrets: add `MONGODB_URI`, `QDRANT_URL`, `QDRANT_API_KEY`, `GROQ_API_KEY` and `APP_PASSWORD` (12+ characters), with access to this repository.
+2. Create a Codespace with at least 8 GB of memory and run `bash deploy/codespace.sh`.
+3. Allow the address it prints in MongoDB Atlas, then make port 8000 public in the Ports tab.
+
+The demo uses its own database (`citelens_demo`). Everyone with the password shares it and can upload and delete there. Set the port back to private when you are done.
+
 ## Deploy to Cloudflare
 
 Frontend and backend run together in one container, behind a password. Needs the Workers Paid plan, Docker running, and Node 22.12 or newer.

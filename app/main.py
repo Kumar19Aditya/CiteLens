@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pymongo.errors import ConnectionFailure
 
 from app.api import documents, projects, sessions
+from app.auth import PasswordGate
 from app.config import settings
 from app.db import mongo, qdrant
 from app.services import embeddings, ingestion, llm
@@ -60,6 +61,8 @@ app = FastAPI(title=settings.APP_NAME, version="1.0.0", lifespan=lifespan,
               description="Agentic, grounded Q&A over very long documents (MongoDB + Qdrant + BGE-M3 + Groq).")
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials="*" not in settings.cors_origins,
                    allow_methods=["*"], allow_headers=["*"])
+
+app.add_middleware(PasswordGate)  # added last, so it runs before everything else
 
 app.include_router(projects.router, prefix=settings.API_PREFIX)
 app.include_router(documents.router, prefix=settings.API_PREFIX)

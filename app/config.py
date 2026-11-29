@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     API_PREFIX: str = "/api/v1"
     CORS_ORIGINS: str = "*"
     LOG_LEVEL: str = "INFO"
+    REQUIRE_PASSWORD: bool = False  # on in the Docker image; see app/auth.py
+    APP_PASSWORD: str = ""
     MAX_UPLOAD_MB: int = 200
 
     # ── MongoDB ────────────────────────────────────────
