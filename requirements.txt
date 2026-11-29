@@ -1,0 +1,15 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.7
+pydantic-settings>=2.4
+python-multipart>=0.0.9
+sse-starlette>=2.1
+pymongo>=4.12          # includes the native async client + async GridFS
+qdrant-client>=1.12
+httpx>=0.27
+PyMuPDF>=1.24
+Pillow>=10.0
+torch>=2.2
+transformers>=4.44,<4.50   # newer versions need torch>=2.6 for .bin weights
+sentence-transformers>=3.0,<4   # only used by the optional reranker
+huggingface_hub>=0.24

@@ -1,0 +1,19 @@
+# secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+to_do.txt
+
+# environments, caches, data
+.venv/
+.venv-docling/
+venv/
+__pycache__/
+*.pyc
+storage/
+*.log
+
+# local tests
+tests/

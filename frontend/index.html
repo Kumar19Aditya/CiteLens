@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ASK AI — talk to your documents</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%238b5cf6'/%3E%3Cstop offset='1' stop-color='%2322d3ee'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Cpath d='M10 22l6-13 6 13M12.5 17h7' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body class="no-session">
+  <div class="aurora" aria-hidden="true"><span></span><span></span><span></span></div>
+  <div class="grain" aria-hidden="true"></div>
+
+  <div class="app">
+    <!-- ── Sidebar ─────────────────────────────────── -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="logo"><svg viewBox="0 0 32 32" width="30" height="30"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg)"/><path d="M10 22l6-13 6 13M12.5 17h7" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <div class="brand-text"><b>ASK AI</b><span>grounded document chat</span></div>
+        <button class="icon-btn" id="themeBtn" title="Toggle theme"></button>
+      </div>
+
+      <nav class="nav">
+        <a href="#/home" data-nav="home"><svg class="i" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/></svg><span>Home</span></a>
+        <a href="#/projects" data-nav="projects"><svg class="i" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg><span>Projects</span><em class="count" id="navProjects"></em></a>
+        <a href="#/documents" data-nav="documents"><svg class="i" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><span>Documents</span><em class="count" id="navDocs"></em></a>
+      </nav>
+
+      <button class="btn primary block" id="newSessionBtn">
+        <svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        New session
+      </button>
+
+      <div class="side-panel">
+        <div class="search"><svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input id="sessionSearch" placeholder="Search sessions"></div>
+        <ul class="list" id="sessionList"></ul>
+      </div>
+
+      <div class="side-foot"><span class="health-dot" id="healthDot"></span><span id="healthText">Connecting…</span></div>
+    </aside>
+    <div class="scrim" id="scrim"></div>
+
+    <!-- ── Main ────────────────────────────────────── -->
+    <main class="main">
+      <header class="topbar" id="topbar">
+        <button class="icon-btn mobile-only" id="menuBtn" title="Menu"><svg class="i" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+        <div class="tb-title"></div>
+        <div class="tb-docs"></div>
+        <div class="tb-actions">
+          <button class="pal-btn" id="paletteBtn" title="Quick search (Ctrl+K)"><svg class="i" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span>Search or ask</span><kbd>Ctrl K</kbd></button>
+          <button class="icon-btn session-only" id="viewerToggle" title="Document viewer"><svg class="i" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></button>
+          <button class="icon-btn session-only" id="sessionMenuBtn" title="Session options"><svg class="i" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg></button>
+        </div>
+      </header>
+
+      <section class="page" id="page"></section>
+
+      <section class="chat session-only" id="chat">
+        <div class="thread" id="messages"></div>
+      </section>
+
+      <footer class="composer-wrap session-only">
+        <div class="composer" id="composer">
+          <div class="modes" id="modes"></div>
+          <div class="input-row">
+            <button class="icon-btn" id="attachBtn" title="Attach or upload documents"><svg class="i" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+            <textarea id="input" rows="1" placeholder="Ask anything about your documents…"></textarea>
+            <button class="send" id="sendBtn" title="Send (Enter)"><svg class="i" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg><span class="send-spin"></span></button>
+          </div>
+          <div class="comp-extras" id="extras"></div>
+        </div>
+        <div class="composer-hint">Enter to send · Shift+Enter for a new line · Ctrl+K to search · answers cite pages you can click</div>
+      </footer>
+    </main>
+
+    <!-- ── Viewer ──────────────────────────────────── -->
+    <aside class="viewer" id="viewer"></aside>
+  </div>
+
+  <div class="drop-overlay" aria-hidden="true"><div><svg class="i" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><b>Drop to upload</b><span>Goes to the project or session you have open, otherwise the global library</span></div></div>
+  <input type="file" id="fileInput" multiple hidden accept=".pdf,.epub,.xps,.txt,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp,.gif,.mobi,.fb2,.cbz">
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="modalRoot"></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
