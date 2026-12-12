@@ -1,7 +1,7 @@
 // Pointer-driven interactions: card spotlight and tilt, page scrubbing on document cards,
 // and citation previews. Everything is delegated, so it works for cards added later.
 import { api } from './api.js';
-import { el, esc } from './ui.js';
+import { clock, el, esc, icon } from './ui.js';
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const CARDS = '.dcard, .pcard, .scard, .tile, .sugg';
@@ -87,6 +87,11 @@ export function initCitationPreview(root) {
   async function show(node) {
     const c = node.closest('.msg')?._result?.citations.find((x) => x.label === node.dataset.cite);
     if (!c?.doc_id) return;
+    if (Number.isFinite(c.time)) { // a recording: show what is said there
+      pop.innerHTML = `<div class="cite-cap"><b>${icon('play', 11)} ${clock(c.time)} · ${esc(c.filename || '')}</b></div><div class="cite-said">${esc(c.snippet || '')}</div>`;
+      place(node, 340, 90);
+      return;
+    }
     const boxes = (c.bboxes || []).filter((b) => b?.bbox);
     const page = boxes[0]?.page || c.pages?.[0];
     if (!page) return;
@@ -104,6 +109,9 @@ export function initCitationPreview(root) {
     pop.innerHTML = `<div class="cite-win"><div class="cite-page" style="height:${p.height * k}px;transform:translateY(${-top}px)"><img alt="" src="${api.pageImageUrl(c.doc_id, page)}">
       ${whole ? '' : here.map((b) => `<i style="left:${b.bbox[0] * k - 2}px;top:${b.bbox[1] * k - 1}px;width:${(b.bbox[2] - b.bbox[0]) * k + 4}px;height:${(b.bbox[3] - b.bbox[1]) * k + 2}px">${Number.isFinite(b.confidence) ? `<span>${b.confidence}%</span>` : ''}</i>`).join('')}</div></div>
       <div class="cite-cap"><b>${esc(c.filename || '')}</b><span>Page ${page}${Number.isFinite(c.confidence) ? ` · <strong>${c.confidence}% match</strong>` : ''}</span></div>`;
+    place(node, W, H);
+  }
+  function place(node, W, H) {
     const r = node.getBoundingClientRect();
     const above = r.top > H + 80;
     pop.style.left = `${Math.max(10, Math.min(innerWidth - W - 12, r.left + r.width / 2 - W / 2))}px`;

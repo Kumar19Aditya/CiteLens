@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     REQUIRE_PASSWORD: bool = False  # on in the Docker image; see app/auth.py
     APP_PASSWORD: str = ""
     MAX_UPLOAD_MB: int = 200
+    MAX_MEDIA_UPLOAD_MB: int = 1000  # audio and video
 
     # ── MongoDB ────────────────────────────────────────
     MONGODB_URI: str
@@ -48,6 +49,10 @@ class Settings(BaseSettings):
     LLM_CALL_DEADLINE_S: float = 240.0  # total time one logical call may spend waiting on rate limits
     LLM_MAX_CONCURRENCY: int = 4
 
+    # ── Audio and video ────────────────────────────────
+    TRANSCRIBE_MODELS: str = "whisper-large-v3,whisper-large-v3-turbo"
+    TRANSCRIBE_DEADLINE_S: float = 7200.0  # longest wait for Groq's rate limit before giving up on a recording
+
     # ── Embeddings ─────────────────────────────────────
     EMBEDDING_MODEL: str = "BAAI/bge-m3"
     EMBEDDING_DEVICE: str = "auto"  # auto | cpu | cuda
@@ -58,6 +63,7 @@ class Settings(BaseSettings):
     # ── Extraction ─────────────────────────────────────
     EXTRACTION_ENGINE: str = "docling"  # docling | pymupdf
     DOCLING_PYTHON: str = str(BASE_DIR / ".venv-docling" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+    DOCLING_ALL_UNDER_PAGES: int = 40  # longer documents use Docling only on pages with tables, columns or scans; 0 = always all
     DOCLING_BATCH_PAGES: int = 4
     DOCLING_THREADS: int = 6
     DOCLING_TIMEOUT_S: float = 900.0  # longest wait for the next page (first run downloads models)
@@ -91,7 +97,6 @@ class Settings(BaseSettings):
 
     # ── Workers ────────────────────────────────────────
     INGEST_WORKERS: int = 1
-    MAX_FACT_CHECK_CLAIMS: int = 40
 
     @property
     def llm_models(self) -> list[str]:

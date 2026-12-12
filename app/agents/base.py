@@ -16,7 +16,6 @@ INTENTS = (
     "translation",    # translate document pages (or the last answer)
     "chat_history",   # questions about the conversation itself → Mongo messages
     "image_qa",       # questions about images/figures on a page → VLM
-    "fact_check",     # verify one document's claims against a reference document
     "proofread",      # spelling / grammar / punctuation check
     "smalltalk",      # greetings, thanks
     "out_of_context", # unrelated to the documents → reject
@@ -28,15 +27,14 @@ class Route:
     intent: str = "contextual"
     pages: list[int] = field(default_factory=list)
     doc_ids: list[str] = field(default_factory=list)       # documents the question targets
-    reference_doc_id: str | None = None                    # fact-check reference
     target_language: str | None = None
     translate_target: str = "document"                     # document | last_answer
     standalone_query: str = ""
+    time: float | None = None                              # moment in a recording, in seconds
     search_queries: list[str] = field(default_factory=list)
     raw_text: bool = False                                 # user wants verbatim page text
     history_mode: str = "query"                            # list_questions | query
     image_index: int | None = None
-    claim: str | None = None                               # a single statement to fact-check
     focus: str | None = None                               # summary focus / instructions
     reason: str = ""
     routed_by: str = "rules"

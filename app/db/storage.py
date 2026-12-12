@@ -6,8 +6,11 @@ Two backends:
 """
 import asyncio
 import logging
+import shutil
 import uuid
+from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import BinaryIO
 
 from bson import ObjectId
 from gridfs import AsyncGridFSBucket
@@ -17,6 +20,7 @@ from app.config import settings
 from app.db.mongo import get_db
 
 log = logging.getLogger(__name__)
+PIECE = 512 * 1024
 
 
 class StorageError(Exception):
@@ -28,6 +32,17 @@ class Storage:
         raise NotImplementedError
 
     async def get(self, ref: str) -> bytes:
+        raise NotImplementedError
+
+    async def put_file(self, file: BinaryIO, filename: str, content_type: str, doc_id: str, kind: str) -> str:
+        """Like put, but reads from an open file, so large recordings never sit in memory."""
+        raise NotImplementedError
+
+    async def size(self, ref: str) -> int:
+        raise NotImplementedError
+
+    def read(self, ref: str, start: int, length: int) -> AsyncIterator[bytes]:
+        """Part of a file, in pieces."""
         raise NotImplementedError
 
     async def delete_doc(self, doc_id: str) -> None:
@@ -61,6 +76,25 @@ class GridFSStorage(Storage):
         except NoFile as e:
             raise StorageError(f"file not found: {ref}") from e
 
+    async def put_file(self, file, filename, content_type, doc_id, kind):
+        return await self.put(file, filename, content_type, doc_id, kind)  # GridFS copies it piece by piece
+
+    async def _open(self, ref):
+        try:
+            return await self.bucket.open_download_stream(ObjectId(ref.split(":", 1)[1]))
+        except NoFile as e:
+            raise StorageError(f"file not found: {ref}") from e
+
+    async def size(self, ref):
+        return (await self._open(ref)).length
+
+    async def read(self, ref, start, length):
+        stream = await self._open(ref)
+        await stream.seek(start)
+        while length > 0 and (data := await stream.read(min(length, PIECE))):
+            length -= len(data)
+            yield data
+
     async def delete(self, ref):
         try:
             await self.bucket.delete(ObjectId(ref.split(":", 1)[1]))
@@ -89,19 +123,40 @@ class LocalStorage(Storage):
         await asyncio.to_thread(path.write_bytes, data)
         return f"local:{rel.as_posix()}"
 
-    async def get(self, ref):
+    def _path(self, ref) -> Path:
         path = (self.root / ref.split(":", 1)[1]).resolve()
         if self.root.resolve() not in path.parents or not path.exists():
             raise StorageError(f"file not found: {ref}")
-        return await asyncio.to_thread(path.read_bytes)
+        return path
+
+    async def get(self, ref):
+        return await asyncio.to_thread(self._path(ref).read_bytes)
+
+    async def put_file(self, file, filename, content_type, doc_id, kind):
+        ref = await self.put(b"", filename, content_type, doc_id, kind)
+
+        def copy() -> None:
+            with self._path(ref).open("wb") as out:
+                shutil.copyfileobj(file, out, PIECE)
+
+        await asyncio.to_thread(copy)
+        return ref
+
+    async def size(self, ref):
+        return self._path(ref).stat().st_size
+
+    async def read(self, ref, start, length):
+        with self._path(ref).open("rb") as f:
+            f.seek(start)
+            while length > 0 and (data := await asyncio.to_thread(f.read, min(length, PIECE))):
+                length -= len(data)
+                yield data
 
     async def delete(self, ref):
         path = self.root / ref.split(":", 1)[1]
         await asyncio.to_thread(path.unlink, True)
 
     async def delete_doc(self, doc_id):
-        import shutil
-
         await asyncio.to_thread(shutil.rmtree, self.root / doc_id, True)
 
 
@@ -126,6 +181,21 @@ def _backend_for(ref: str) -> Storage:
         s = get_storage()
         return s if isinstance(s, GridFSStorage) else GridFSStorage()
     raise StorageError(f"unknown storage ref: {ref}")
+
+
+async def file_size(ref: str) -> int:
+    return await _backend_for(ref).size(ref)
+
+
+def read_range(ref: str, start: int, length: int) -> AsyncIterator[bytes]:
+    return _backend_for(ref).read(ref, start, length)
+
+
+async def save_to(ref: str, path: Path) -> None:
+    """Copy a stored file to disk without loading it into memory."""
+    with path.open("wb") as f:
+        async for piece in read_range(ref, 0, await file_size(ref)):
+            await asyncio.to_thread(f.write, piece)
 
 
 async def delete_ref(ref: str) -> None:

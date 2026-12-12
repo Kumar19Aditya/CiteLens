@@ -1,5 +1,6 @@
 """Page-wise extraction with PyMuPDF: layout blocks + bounding boxes, tables, embedded images,
 page renders and scanned-page detection. All functions here are synchronous (run in a thread)."""
+import inspect
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +41,7 @@ class PageExtract:
     render_jpeg: bytes | None = None
     needs_ocr: bool = False
     ocr_engine: str | None = None
+    complex: bool = False  # may hold tables or columns, which plain text extraction gets wrong
 
 
 def open_document(data: bytes, filename: str) -> fitz.Document:
@@ -117,11 +119,42 @@ def _text_blocks(page: fitz.Page, textpage=None) -> list[dict]:
     return blocks
 
 
+try:
+    import pymupdf.table as _pt
+
+    _TABLE_ARGS = {"use_layout": False} if "use_layout" in inspect.signature(_pt.find_tables).parameters else {}
+except Exception:  # noqa: BLE001 - other versions have no such option
+    _TABLE_ARGS = {}
+
+
+def _is_complex(page: fitz.Page) -> bool:
+    """Cheap look at lines and gaps: could this page hold a table or columns?"""
+    lines = 0
+    for g in page.get_drawings():
+        for it in g["items"]:
+            if it[0] == "l":
+                lines += abs(it[1].y - it[2].y) < 1 or abs(it[1].x - it[2].x) < 1
+            elif it[0] == "re":
+                lines += 1 if min(it[1].width, it[1].height) < 3 else 2
+            if lines >= 6:
+                return True
+    rows: dict[int, list] = {}
+    for w in page.get_text("words"):
+        rows.setdefault(round((w[1] + w[3]) / 8), []).append(w)
+    gap = page.rect.width * 0.035
+    wide = 0
+    for r in rows.values():
+        r.sort()
+        wide += any(b[0] - a[2] > gap for a, b in zip(r, r[1:]))
+    return wide >= 4 and wide >= len(rows) * 0.25
+
+
 def _tables(page: fitz.Page) -> list[dict]:
     if not settings.EXTRACT_TABLES:
         return []
     try:
-        found = page.find_tables()
+        # PyMuPDF 1.26+ would first run a layout model here, at about 2 s per page; Docling does that job better
+        found = page.find_tables(**_TABLE_ARGS)
     except Exception as e:  # noqa: BLE001
         log.debug("table detection failed p%s: %s", page.number + 1, e)
         return []
@@ -182,7 +215,8 @@ def _try_tesseract(page: fitz.Page):
 def extract_page(doc: fitz.Document, index: int, seen_xrefs: set[int]) -> PageExtract:
     page = doc[index]
     rect = page.rect
-    tables = _tables(page)
+    is_complex = _is_complex(page)
+    tables = _tables(page) if is_complex else []
     blocks = _text_blocks(page)
     if tables:
         trects = [fitz.Rect(t["bbox"]) for t in tables]
@@ -215,6 +249,7 @@ def extract_page(doc: fitz.Document, index: int, seen_xrefs: set[int]) -> PageEx
         render_jpeg=render,
         needs_ocr=needs_ocr,
         ocr_engine=engine,
+        complex=is_complex or needs_ocr or engine is not None,
     )
 
 

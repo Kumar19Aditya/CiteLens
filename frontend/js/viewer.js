@@ -1,7 +1,7 @@
 // Document viewer side panel: page renders with bbox highlights, chunk map overlay,
 // extracted text, embedded images and document info / TOC.
 import { api } from './api.js';
-import { el, esc, icon, modal, toast, copyText } from './ui.js';
+import { clock, copyText, docIcon, docLength, el, esc, icon, isRecording, modal, toast } from './ui.js';
 
 const TABS = [
   ['page', 'Page', 'eye'],
@@ -53,16 +53,22 @@ export class Viewer {
 
   get isOpen() { return document.body.classList.contains('viewer-open'); }
 
-  async open(docId, page = 1, highlights = [], tab = 'page', question = '') {
+  /** time: for recordings, the second to play from */
+  async open(docId, page = 1, highlights = [], tab = 'page', question = '', time = null) {
+    const token = (this.token = (this.token || 0) + 1);
     this.question = question;
     document.body.classList.add('viewer-open');
     if (docId !== this.docId || !this.doc) {
       this.docId = docId;
       this.doc = null;
+      this.stop();
       this.body.innerHTML = '<div class="v-loading"><div class="skeleton page-skel"></div></div>';
       try {
-        this.doc = await api.getDoc(docId);
+        const doc = await api.getDoc(docId);
+        if (token !== this.token) return; // another document was opened meanwhile
+        this.doc = doc;
       } catch (e) {
+        if (token !== this.token) return;
         this.body.innerHTML = `<div class="empty small">${icon('alert', 28)}<p>${esc(e.message)}</p></div>`;
         return;
       }
@@ -70,15 +76,82 @@ export class Viewer {
     this.highlights = (highlights || []).filter((h) => h && h.bbox && h.page);
     this.tab = tab;
     this.renderHead();
+    if (isRecording(this.doc)) { await this.openRecording(time); return; }
     await this.go(page || this.highlights[0]?.page || 1, true);
   }
 
-  close() { document.body.classList.remove('viewer-open'); }
+  close() { this.player?.pause(); document.body.classList.remove('viewer-open'); }
+
+  /** Let go of the player, so a closed recording stops loading. */
+  stop() {
+    if (!this.player) return;
+    this.player.pause();
+    this.player.removeAttribute('src');
+    this.player.load();
+    this.player = null;
+  }
+
+  // ── recordings ──────────────────────────────────────────────
+  async openRecording(time) {
+    if (!this.player) {
+      const video = this.doc.kind === 'video';
+      const player = el(video ? 'video' : 'audio', { controls: true, preload: 'metadata', playsinline: true, src: api.mediaUrl(this.docId) });
+      const lines = el('div', { class: 'said', html: '<div class="skeleton text-skel"></div>'.repeat(5) });
+      const search = el('input', { type: 'search', placeholder: 'Search the transcript', 'aria-label': 'Search the transcript' });
+      this.player = player;
+      this.lines = lines;
+      this.said = [];
+      this.body.replaceChildren(el('div', { class: `rec ${this.doc.kind}` }, el('div', { class: 'rec-top' }, player, el('label', { class: 'search', html: icon('search', 14) }, search)), lines));
+      player.addEventListener('timeupdate', () => { if (this.player === player) this.follow(); });
+      player.addEventListener('seeked', () => { if (this.player === player) this.follow(true); });
+      player.addEventListener('error', () => { if (this.player === player && player.error) toast('This recording could not be played', 'err'); });
+      lines.addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (b && !getSelection().toString()) this.playFrom(this.said[+b.dataset.i].start); });
+      search.addEventListener('input', () => {
+        const q = search.value.trim().toLowerCase();
+        this.said.forEach((s) => s.node.classList.toggle('hidden', !!q && !s.text.toLowerCase().includes(q)));
+      });
+      api.transcript(this.docId).then((r) => {
+        if (this.player !== player) return;
+        this.said = r.segments.map((s, i) => ({ ...s, node: el('button', { dataset: { i } }, el('time', { text: clock(s.start) }), el('span', { text: s.text })) }));
+        lines.replaceChildren(...this.said.map((s) => s.node));
+        this.follow(true);
+      }).catch((e) => { if (this.player === player) lines.innerHTML = `<div class="empty small"><p>${esc(e.message)}</p></div>`; });
+    }
+    if (Number.isFinite(time)) this.playFrom(time);
+  }
+
+  playFrom(time) {
+    const p = this.player;
+    const start = () => {
+      if (this.player !== p) return;
+      p.currentTime = Math.max(0, time);
+      p.play().catch((e) => { if (e.name === 'NotAllowedError') toast(`Ready at ${clock(time)} — press play`, 'info'); });
+    };
+    if (p.readyState >= 1) start(); else p.addEventListener('loadedmetadata', start, { once: true });
+  }
+
+  /** Mark the line being said, and keep it in view while playing. */
+  follow(jump = false) {
+    const t = this.player.currentTime + 0.05;
+    const now = this.said.findLast((s) => s.start <= t);
+    if (now === this.now && !jump) return;
+    this.now?.node.classList.remove('now');
+    this.now = now;
+    if (!now) return;
+    now.node.classList.add('now');
+    if (jump || !this.player.paused) {
+      const box = this.lines;
+      box.scrollTo({ top: now.node.offsetTop - box.offsetTop - box.clientHeight / 3, behavior: jump ? 'auto' : 'smooth' });
+    }
+  }
 
   renderHead() {
     const d = this.doc;
+    const rec = isRecording(d);
+    this.root.classList.toggle('recording', rec);
+    this.root.querySelector('.vt-icon').innerHTML = icon(docIcon(d), 18);
     this.root.querySelector('.vt-name').textContent = d.filename;
-    this.root.querySelector('.vt-meta').textContent = [`${d.page_count ?? '?'} pages`, `${d.chunk_count ?? 0} chunks`, `${d.image_count ?? 0} images`].join(' · ');
+    this.root.querySelector('.vt-meta').textContent = rec ? docLength(d) : [`${d.page_count ?? '?'} pages`, `${d.chunk_count ?? 0} chunks`, `${d.image_count ?? 0} images`].join(' · ');
     this.root.querySelector('[data-act="download"]').href = api.fileUrl(d.id);
     this.root.querySelector('.page-total').textContent = `/ ${d.page_count || 1}`;
     this.pageInput.max = d.page_count || 1;
@@ -89,7 +162,7 @@ export class Viewer {
   }
 
   async go(n, force = false) {
-    if (!this.doc) return;
+    if (!this.doc || isRecording(this.doc)) return;
     const total = this.doc.page_count || 1;
     n = Math.max(1, Math.min(total, Math.round(n) || 1));
     if (n === this.page && !force) return;

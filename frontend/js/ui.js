@@ -36,6 +36,10 @@ const P = {
   text: '<path d="M17 10H3M21 6H3M21 14H3M17 18H3"/>',
   zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
   dots: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  play: '<polygon points="6 4 20 12 6 20 6 4"/>',
+  video: '<rect x="2" y="5" width="14" height="14" rx="2"/><polygon points="16 10 22 7 22 17 16 14"/>',
+  audio: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  help: '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
   box: '<rect x="3" y="3" width="18" height="18" rx="3" stroke-dasharray="3 3"/>',
 };
 
@@ -142,6 +146,19 @@ export function timeAgo(d) {
   if (s < 604800) return `${Math.round(s / 86400)}d ago`;
   return t.toLocaleDateString();
 }
+
+/** Seconds → 2:15 or 1:02:15 */
+export function clock(seconds) {
+  const s = Math.max(0, Math.floor(seconds || 0));
+  const mm = Math.floor(s / 60) % 60;
+  const ss = String(s % 60).padStart(2, '0');
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
+}
+
+export const isRecording = (d) => d?.kind === 'video' || d?.kind === 'audio';
+export const docIcon = (d) => (isRecording(d) ? d.kind : 'file');
+/** "12 pages", or the length of a recording */
+export const docLength = (d) => (isRecording(d) ? `${clock(d.duration)} ${d.kind}` : `${d.page_count ?? '?'} page${d.page_count === 1 ? '' : 's'}`);
 
 export function fmtBytes(n) {
   if (!n && n !== 0) return '';

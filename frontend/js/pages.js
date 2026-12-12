@@ -2,7 +2,7 @@
 // the existing cards in place (see syncList), so polling never makes them blink.
 import { api } from './api.js';
 import { PageMap } from './pagemap.js';
-import { el, esc, fmtBytes, icon, timeAgo } from './ui.js';
+import { clock, docIcon, docLength, el, esc, fmtBytes, icon, isRecording, timeAgo } from './ui.js';
 
 const setText = (n, v) => { if (n && n.textContent !== v) n.textContent = v; };
 const setHTML = (n, v) => { if (n && n._html !== v) { n._html = v; n.innerHTML = v; } };
@@ -68,14 +68,15 @@ export function docCards(box, docs, ctx, empty) {
       setText(scope, d.project_id ? (proj?.name || 'Project') : 'Global');
       scope.className = `dcard-scope ${d.project_id ? `pc${proj?.color ?? 0}` : 'global'}`;
       const p = d.progress || {};
-      const meta = d.status === 'ready' ? [plural(d.page_count ?? 0, 'page'), d.image_count ? plural(d.image_count, 'image') : '', fmtBytes(d.size_bytes)].filter(Boolean).join(' · ')
-        : busy ? `${p.stage || d.status}${p.total > 1 ? ` ${p.done}/${p.total}` : ''}` : 'Processing failed';
+      const meta = d.status === 'ready' ? [docLength(d), d.image_count ? plural(d.image_count, 'image') : '', fmtBytes(d.size_bytes)].filter(Boolean).join(' · ')
+        : busy ? `${p.stage || d.status}${['transcribing', 'waiting'].includes(p.stage) ? ` ${clock(p.done)}/${clock(p.total)}` : p.total > 1 ? ` ${p.done}/${p.total}` : ''}` : 'Processing failed';
       setText(n.querySelector('.dcard-meta'), meta);
       setText(n.querySelector('.dcard-sub'), d.status === 'failed' ? (d.error || 'Unknown error') : d.profile?.title && d.profile.title !== d.filename ? d.profile.title : `Added ${timeAgo(d.created_at)}`);
       setText(n.querySelector('.dcard-ring b'), `${Math.round(p.percent || 0)}%`);
       n.querySelector('.dcard-ring .val').style.strokeDashoffset = `${213.6 * (1 - (p.percent || 0) / 100)}`;
       const ph = n.querySelector('.dcard-ph');
-      if (d.status === 'ready' && !n.querySelector('.dcard-thumb img')) {
+      setHTML(ph, icon(docIcon(d), 34));
+      if (d.status === 'ready' && d.kind !== 'audio' && !n.querySelector('.dcard-thumb img')) {
         const img = el('img', { src: api.pageImageUrl(d.id, 1), loading: 'lazy', alt: '', draggable: 'false' });
         img.onload = () => img.classList.add('in');
         img.onerror = () => img.remove();
@@ -176,7 +177,7 @@ export const pages = {
         if (sel._html !== html) { setHTML(sel, html); if ([...sel.options].some((o) => o.value === cur)) sel.value = cur; }
         root.querySelector('.ask-scope').hidden = !ready.length;
         ctx.typeHint(root.querySelector('[name=q]'), ready.map((d) => d.profile?.title || d.filename.replace(/\.[^.]+$/, '')));
-        const pagesN = ready.reduce((a, d) => a + (d.page_count || 0), 0);
+        const pagesN = ready.filter((d) => !isRecording(d)).reduce((a, d) => a + (d.page_count || 0), 0);
         setText(root.querySelector('[data-stat=docs]'), `${plural(s.docs.length, 'document')}, ${plural(pagesN, 'page')}`);
         setText(root.querySelector('[data-stat=projects]'), plural(s.projects.length, 'project'));
         setText(root.querySelector('[data-stat=sessions]'), plural(s.sessions.length, 'session'));
@@ -238,7 +239,7 @@ export const pages = {
           <div class="search"><svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input data-search placeholder="Search documents"></div>
           <label class="extra">Show <select data-filter></select></label>
           <label class="extra">Upload to <select data-dest></select></label></div>
-        ${dropBox('documents', 'Drop files here or click to upload', 'PDF, EPUB, XPS, TXT, images · up to 200 MB')}
+        ${dropBox('documents', 'Drop files here or click to upload', 'PDF, EPUB, TXT, images up to 200 MB · video and audio up to 1 GB')}
         <div class="seg" role="group" aria-label="View"><button data-docview="cards">${icon('grid', 14)} Cards</button><button data-docview="map">${icon('layers', 14)} Page map</button></div>
         <div class="pmap hidden" data-map></div>
         <div class="dcards" data-list="docs"></div>`,
@@ -262,7 +263,7 @@ export const pages = {
         if (map) {
           host._map = host._map || new PageMap(host, { onOpen: ctx.openDoc });
           // project documents share the project colour; each global document keeps a colour of its own
-          host._map.setDocs(docs, (d) => `--pc${d.project_id ? ctx.project(d.project_id)?.color ?? 0 : (s.docs.length - 1 - s.docs.indexOf(d)) % 8}`);
+          host._map.setDocs(docs.filter((d) => d.kind !== 'audio'), (d) => `--pc${d.project_id ? ctx.project(d.project_id)?.color ?? 0 : (s.docs.length - 1 - s.docs.indexOf(d)) % 8}`);
         }
         const filtered = q || f !== 'all';
         if (box._f !== filtered) { box._f = filtered; box.querySelector('.list-empty')?.remove(); }

@@ -55,7 +55,7 @@ FastAPI serves the web UI from `frontend/` at http://localhost:8000/. It's plain
 | `js/app.js` | App shell: routing, projects, sessions, topbar, composer, polling |
 | `js/pages.js` | Home, Projects, Project and Documents pages; cards are updated in place |
 | `js/uploads.js` | Centered upload dialog: progress, run in background, cancel |
-| `js/chat.js` | Chat thread: streaming agent timeline, animated answers, clickable citations, interactive fact-check and proofread views |
+| `js/chat.js` | Chat thread: streaming agent timeline, animated answers, clickable citations, interactive proofread view |
 | `js/viewer.js` | Document viewer: page render with highlighted source boxes, chunk-map overlay, extracted text, images, info/TOC |
 | `js/api.js` | REST client plus SSE client for `/chat/stream` |
 | `js/markdown.js` | Safe markdown renderer (escapes input first) |
@@ -81,6 +81,26 @@ To host the UI on another origin, set `window.ASK_AI_API = "http://api-host:8000
 
 Progress is visible at `GET /documents/{id}/status`. A server restart resumes any document that was interrupted.
 
+## Audio and video
+
+Upload a recording (MP4, MOV, MKV, WebM, MP3, WAV, M4A and more, up to `MAX_MEDIA_UPLOAD_MB`) like any document. When the answer is in it, the player opens at that moment and plays.
+
+- **Transcription:** ffmpeg extracts the sound and Groq Whisper (`TRANSCRIBE_MODELS`) writes it down with word times. When Groq's hourly limit is reached, processing waits and then continues. The audio is sent to Groq.
+- **Playback:** files browsers can't play are converted to MP4 or M4A. `GET /documents/{id}/media` supports seeking; `GET /documents/{id}/transcript` returns the timed text.
+- **Times:** "What is said at 2:15?" and "Play 3 minutes 20 seconds" go straight to that moment.
+- **Names:** Whisper may misspell names. A name in the question is matched to one that *sounds the same*, and the answer says so. Similar but different names (prednisone / prednisolone) are never matched.
+- **Limit:** only speech is searchable, not what is shown on screen.
+
+ffmpeg is used from the system, or from the `imageio-ffmpeg` package.
+
+## Clarifying questions
+
+If a question doesn't say which drug, product or group it means, and the sources give four or more different answers, the assistant asks "Which one?" with choices taken from the document. It asks at most once. Send `"clarify": false` to turn this off.
+
+## Long documents
+
+Documents longer than `DOCLING_ALL_UNDER_PAGES` (40) use Docling only on pages that look like they hold tables, columns or scans; plain text pages use PyMuPDF. Set it to 0 to run Docling on every page.
+
 ## Agentic chat (`POST /sessions/{id}/chat`, or `/chat/stream` for SSE step events)
 
 The **router** works in two stages. Regex rules come first: page numbers, keywords, and a fallback that works with no LLM at all. Then a fast LLM (JSON mode) sees the document profiles and recent history, and returns the intent, pages, a standalone rewritten query and search queries.
@@ -94,7 +114,6 @@ The **router** works in two stages. Regex rules come first: page numbers, keywor
 | `translation` | Pages are translated in parallel and cached per page and language. Can also translate the previous answer. Not stored in memory. |
 | `chat_history` | Answered from MongoDB messages only: a deterministic list of questions, or an LLM over the transcript. |
 | `image_qa` | The page's embedded images plus the page render go to the Groq VLM. If no page is given, the right page is found by search. |
-| `fact_check` | Claims are extracted from document A, evidence is retrieved from reference document B, and each claim gets supported / contradicted / not_found with evidence bboxes. |
 | `proofread` | Spelling and grammar are checked page-wise in parallel. Each issue is located to its block bbox, and issues whose text isn't on the page are discarded. |
 
 **"Never fails":**
@@ -155,11 +174,11 @@ GET    /documents/{id}/images · /images/{image_id}
 POST   /sessions {name, doc_ids}        · GET/PATCH/DELETE /sessions/{id}
 POST   /sessions/{id}/documents {doc_ids} · DELETE /sessions/{id}/documents/{doc_id}
 GET    /sessions/{id}/messages          · DELETE (clear memory)
-POST   /sessions/{id}/chat {question, doc_ids?, reference_doc_id?, target_language?, intent?}
+POST   /sessions/{id}/chat {question, doc_ids?, target_language?, intent?}
 POST   /sessions/{id}/chat/stream       SSE: step / route / progress / final
 ```
 
-The chat response includes `answer`, `intent`, `citations` (doc, pages, bboxes, snippet), `grounded`, `warnings`, `data` (structured results such as fact-check rows or proofreading issues), `route` and `models`.
+The chat response includes `answer`, `intent`, `citations` (doc, pages, bboxes, snippet), `grounded`, `warnings`, `data` (structured results such as proofreading issues), `route` and `models`.
 
 ## Notes
 - MongoDB Atlas free tier is 512 MB. Page renders take roughly 100–200 KB each, so for big corpora set `STORAGE_BACKEND=local`.

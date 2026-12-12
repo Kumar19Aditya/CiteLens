@@ -15,7 +15,7 @@ log = logging.getLogger(__name__)
 
 SMALLTALK = ("Hi! I'm ASK AI. I can answer questions about the documents in this session — "
              "ask about a specific page, search the content, summarise or translate the whole document, "
-             "explain images on a page, fact-check one document against another, proofread, "
+             "explain images on a page, proofread, "
              "or recall your previous questions.")
 OUT_OF_CONTEXT = ("That question doesn't appear to be related to the documents in this session, so I can't answer it. "
                   "Ask me something about their content.")
@@ -26,12 +26,13 @@ async def _smalltalk(ctx: AgentContext) -> AgentResult:
 
 
 async def _out_of_context(ctx: AgentContext) -> AgentResult:
-    # second opinion from retrieval: if the documents clearly cover it, answer instead of rejecting
+    # second opinion from retrieval: the router only knows a summary of the opening pages. Unrelated questions score
+    # up to ~0.38 and covered ones from ~0.5; a wrong guess here is harmless, since the answer must still cite a source
     if ctx.docs:
         from app.services import retrieval
 
         hits = await retrieval.search([ctx.route.standalone_query or ctx.question], [d["_id"] for d in ctx.docs], top_k=3)
-        if hits and hits[0].dense >= settings.RELEVANCE_THRESHOLD + 0.1:
+        if hits and max(h.dense for h in hits) >= settings.RELEVANCE_THRESHOLD - 0.05:
             ctx.route.intent = "contextual"
             await ctx.emit("route", {"override": "contextual", "reason": "retrieval found strong matches"})
             return await qa.contextual(ctx)
@@ -45,12 +46,11 @@ AGENTS = {
     "translation": summarize.translation,
     "chat_history": history.chat_history,
     "image_qa": vision.image_qa,
-    "fact_check": verify.fact_check,
     "proofread": verify.proofread,
     "smalltalk": _smalltalk,
     "out_of_context": _out_of_context,
 }
-NEEDS_DOCS = {"page_content", "contextual", "summary", "image_qa", "fact_check", "proofread"}
+NEEDS_DOCS = {"page_content", "contextual", "summary", "image_qa", "proofread"}
 
 
 async def _recent_history(session_id: str) -> list[dict]:
@@ -71,7 +71,7 @@ async def handle(session: dict, question: str, options: dict | None = None, emit
                 pass
 
     doc_ids = options.get("doc_ids") or session.get("doc_ids", [])
-    all_ids = list(dict.fromkeys([*doc_ids, *([options["reference_doc_id"]] if options.get("reference_doc_id") else [])]))
+    all_ids = list(dict.fromkeys(doc_ids))
     docs_all = await col(C.DOCUMENTS).find({
         "_id": {"$in": all_ids}, "status": {"$ne": "deleting"},
         "project_id": {"$in": [None, session.get("project_id")]},  # project isolation
@@ -90,14 +90,14 @@ async def handle(session: dict, question: str, options: dict | None = None, emit
     try:
         forced = options.get("intent")
         if forced in AGENTS:
-            ctx.route = router.rule_route(question, len(docs))
+            ctx.route = router.rule_route(question)
             ctx.route.intent, ctx.route.routed_by = forced, "client"
         else:
             ctx.route = await router.route(ctx)
         ctx.route = router.validate(ctx.route, ctx)
     except Exception:  # noqa: BLE001
         log.exception("routing failed")
-        ctx.route = router.rule_route(question, len(docs))
+        ctx.route = router.rule_route(question)
     await _emit("route", ctx.route.to_dict())
 
     intent = ctx.route.intent
@@ -116,6 +116,7 @@ async def handle(session: dict, question: str, options: dict | None = None, emit
         result = AgentResult(answer="Something went wrong while answering. Please try again.",
                              warnings=[f"{type(e).__name__}: {str(e)[:200]}"])
 
+    intent = ctx.route.intent  # an agent may have changed it (answered after all, or asked back)
     elapsed = round(time.monotonic() - t0, 2)
     assistant_msg = {
         "_id": new_id(), "session_id": session["_id"], "role": "assistant",
@@ -123,7 +124,7 @@ async def handle(session: dict, question: str, options: dict | None = None, emit
         "response_stored": result.store_response, "intent": intent, "reply_to": user_msg["_id"],
         "citations": result.citations if result.store_response else [],
         "meta": {"route": ctx.route.to_dict(), "models": result.models, "grounded": result.grounded,
-                 "warnings": result.warnings, "elapsed_s": elapsed},
+                 "warnings": result.warnings, "elapsed_s": elapsed, "clarify": result.data.get("clarify")},
         "created_at": now(),
     }
     await col(C.MESSAGES).insert_one(assistant_msg)

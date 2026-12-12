@@ -35,14 +35,14 @@ class SessionOut(BaseModel):
 
 
 IntentName = Literal["page_content", "contextual", "summary", "translation", "chat_history", "image_qa",
-                     "fact_check", "proofread", "smalltalk", "out_of_context"]
+                     "proofread", "smalltalk", "out_of_context"]
 
 
 class ChatRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=8000)
     doc_ids: list[str] | None = Field(None, description="Restrict to these session documents (default: all)")
-    reference_doc_id: str | None = Field(None, description="Reference document for fact checking")
     target_language: str | None = Field(None, description="Default language for translation requests")
+    clarify: bool = Field(True, description="May ask which one is meant when the question fits several things")
     intent: IntentName | None = Field(None, description="Force an intent, skipping the router")
 
 
@@ -64,7 +64,8 @@ class ChatResponse(BaseModel):
 
 def doc_out(d: dict) -> dict:
     return {
-        "id": d["_id"], "filename": d["filename"], "project_id": d.get("project_id"), "status": d.get("status"), "progress": d.get("progress"),
+        "id": d["_id"], "filename": d["filename"], "project_id": d.get("project_id"), "status": d.get("status"),
+        "kind": d.get("kind") or "document", "duration": d.get("duration"), "progress": d.get("progress"),
         "error": d.get("error"), "size_bytes": d.get("size"), "content_type": d.get("content_type"),
         "page_count": d.get("page_count"), "chunk_count": d.get("chunk_count"), "image_count": d.get("image_count"),
         "ocr_pages": d.get("ocr_pages"), "profile": d.get("profile"),

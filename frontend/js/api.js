@@ -42,6 +42,8 @@ export const api = {
   pageImageUrl: (id, n) => `${BASE}/documents/${id}/pages/${n}/image`,
   annotatedUrl: (id, n, question, chunkIds) => `${BASE}/documents/${id}/pages/${n}/annotated${q({ question, chunk_ids: chunkIds?.length ? chunkIds.join(',') : undefined })}`,
   imageUrl: (iid) => `${BASE}/images/${iid}`,
+  mediaUrl: (id) => `${BASE}/documents/${id}/media`,
+  transcript: (id) => req('GET', `/documents/${id}/transcript`),
   fileUrl: (id) => `${BASE}/documents/${id}/file`,
 
   cancelDoc: (id) => req('POST', `/documents/${id}/cancel`),

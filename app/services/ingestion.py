@@ -8,13 +8,17 @@ Progress is written to the `documents` collection so the frontend can poll it.
 import asyncio
 import base64
 import logging
+import tempfile
+from pathlib import Path
 
+import fitz  # PyMuPDF
 from qdrant_client import models as qm
 
+from app.config import settings
 from app.db import qdrant
 from app.db.mongo import C, col
-from app.db.storage import delete_ref, get_bytes, get_storage
-from app.services import docling_client, embeddings, llm
+from app.db.storage import delete_ref, get_bytes, get_storage, save_to
+from app.services import docling_client, embeddings, llm, media
 from app.services.chunking import build_chunks
 from app.services.extraction import doc_metadata, extract_page, open_document
 from app.utils.text import new_id, now, truncate_tokens
@@ -84,6 +88,9 @@ async def process_document(doc_id: str) -> None:
     try:
         await _set(doc_id, status="processing", error=None)
         await _cleanup_derived(doc_id)
+        if media.is_media(filename):
+            await _process_media(doc_id, doc_rec)
+            return
         data = await get_bytes(doc_rec["file_ref"])
         pdf = await asyncio.to_thread(open_document, data, filename)
         total = pdf.page_count
@@ -92,6 +99,7 @@ async def process_document(doc_id: str) -> None:
 
         # ── 1. page-wise extraction ──────────────────────────────
         seen_xrefs: set[int] = set()
+        layout_pages: list[int] = []  # 0-based pages Docling should read
         xref_to_image: dict[int, str] = {}
         page_records: list[dict] = []
         image_count = 0
@@ -129,14 +137,16 @@ async def process_document(doc_id: str) -> None:
                 "ocr": pe.ocr_engine, "needs_ocr": pe.needs_ocr, "extraction": {"engine": "pymupdf"},
             }
             page_records.append(rec)
+            if pe.complex or total <= settings.DOCLING_ALL_UNDER_PAGES or not settings.DOCLING_ALL_UNDER_PAGES:
+                layout_pages.append(i)
             await col(C.PAGES).replace_one({"_id": rec["_id"]}, rec, upsert=True)
             if pe.needs_ocr:
                 scanned[i] = pe.render_jpeg
             if (i + 1) % 5 == 0 or i + 1 == total:
                 await _progress(doc_id, "extracting", i + 1, total)
         # ── 2. Docling: layout, tables, reading order and OCR ─────
-        if docling_client.available():
-            await _docling_pass(doc_id, pdf, total, page_records)
+        if docling_client.available() and layout_pages:
+            await _docling_pass(doc_id, pdf, layout_pages, page_records)
         pdf.close()
 
         # ── 3. vision model for pages that are still empty ───────
@@ -160,30 +170,8 @@ async def process_document(doc_id: str) -> None:
         await _progress(doc_id, "chunking", 0, 1)
         title = (meta.get("title") or filename).strip()
         chunks = await asyncio.to_thread(build_chunks, page_records, title, meta.get("toc"))
-        for c in chunks:
-            c["_id"] = new_id()
-            c["doc_id"] = doc_id
-        for a, b in zip(chunks, chunks[1:]):
-            a["next_id"], b["prev_id"] = b["_id"], a["_id"]
-
         # ── 5. embedding + vector upsert (batched) ───────────────
-        batch = 64
-        for s in range(0, len(chunks), batch):
-            part = chunks[s : s + batch]
-            embs = await embeddings.embed_texts([c["embed_text"] for c in part])
-            points = []
-            for c, e in zip(part, embs):
-                vec: dict = {qdrant.DENSE: e.dense}
-                if e.sparse_indices:
-                    vec[qdrant.SPARSE] = qm.SparseVector(indices=e.sparse_indices, values=e.sparse_values)
-                points.append(qm.PointStruct(id=c["_id"], vector=vec, payload={
-                    "doc_id": doc_id, "chunk_id": c["_id"], "chunk_index": c["chunk_index"],
-                    "pages": c["pages"], "section": " > ".join(c["section_path"]), "type": c["type"],
-                }))
-            await qdrant.upsert_points(points)
-            if part:
-                await col(C.CHUNKS).insert_many(part)
-            await _progress(doc_id, "embedding", min(s + batch, len(chunks)), len(chunks))
+        await _index_chunks(doc_id, chunks)
 
         # ── 6. profile for the router (best effort) ──────────────
         await _progress(doc_id, "profiling", 0, 1)
@@ -197,20 +185,104 @@ async def process_document(doc_id: str) -> None:
         log.info("Document %s ready: %d pages, %d chunks, %d images", doc_id, total, len(chunks), image_count)
     except Exception as e:  # noqa: BLE001
         log.exception("Processing failed for %s", doc_id)
-        await _set(doc_id, status="failed", error=f"{type(e).__name__}: {e}")
+        await _set(doc_id, status="failed", error=str(e) if isinstance(e, media.MediaError) else f"{type(e).__name__}: {e}")
     finally:
         for _, t in ocr_tasks:
             t.cancel()
 
 
-async def _docling_pass(doc_id: str, pdf, total: int, page_records: list[dict]) -> None:
-    """Replace the basic extraction with Docling's, page by page. Failures keep what we have."""
-    done = 0
+async def _index_chunks(doc_id: str, chunks: list[dict]) -> None:
+    for c in chunks:
+        c["_id"] = new_id()
+        c["doc_id"] = doc_id
+    for a, b in zip(chunks, chunks[1:]):
+        a["next_id"], b["prev_id"] = b["_id"], a["_id"]
+    batch = 12  # the model is busy for one batch at a time, so questions asked meanwhile don't wait long
+    for s in range(0, len(chunks), batch):
+        part = chunks[s : s + batch]
+        embs = await embeddings.embed_texts([c["embed_text"] for c in part])
+        points = []
+        for c, e in zip(part, embs):
+            vec: dict = {qdrant.DENSE: e.dense}
+            if e.sparse_indices:
+                vec[qdrant.SPARSE] = qm.SparseVector(indices=e.sparse_indices, values=e.sparse_values)
+            points.append(qm.PointStruct(id=c["_id"], vector=vec, payload={
+                "doc_id": doc_id, "chunk_id": c["_id"], "chunk_index": c["chunk_index"],
+                "pages": c["pages"], "section": " > ".join(c["section_path"]), "type": c["type"],
+            }))
+        await qdrant.upsert_points(points)
+        await col(C.CHUNKS).insert_many(part)
+        await _progress(doc_id, "embedding", min(s + batch, len(chunks)), len(chunks))
+
+
+async def _process_media(doc_id: str, doc_rec: dict) -> None:
+    """Recording → playable copy, timed transcript, one picture per page (video), searchable chunks."""
+    storage, filename = get_storage(), doc_rec["filename"]
+    with tempfile.TemporaryDirectory(prefix="askai_", ignore_cleanup_errors=True) as d:
+        tmp = Path(d)
+        path = tmp / f"input{Path(filename).suffix.lower()}"
+        await _progress(doc_id, "reading")
+        await save_to(doc_rec["file_ref"], path)
+        info = await media.probe(path)
+        kind = "video" if info.video else "audio"
+        await _set(doc_id, kind=kind, duration=info.duration)
+
+        async def progress(stage: str, at: float) -> None:
+            await _progress(doc_id, stage, int(at), int(info.duration))
+
+        segments, language = await media.transcribe(path, info.duration, tmp, progress)
+        if not segments:
+            raise media.MediaError("No speech was found in this recording.")
+
+        media_ref, media_type = doc_rec["file_ref"], info.web_type
+        if not media_type:
+            await _progress(doc_id, "converting")
+            playable, media_type = await media.make_playable(path, info, tmp)
+            with playable.open("rb") as f:
+                media_ref = await storage.put_file(f, playable.name, media_type, doc_id, "playable")
+        await _set(doc_id, media_ref=media_ref, media_type=media_type)
+
+        pages = media.paginate(segments, info.duration)
+        for i, p in enumerate(pages):
+            rec = {"_id": f"{doc_id}:{p['page_number']}", "doc_id": doc_id, "page_number": p["page_number"], "width": 960, "height": 540,
+                   "text": p["text"], "blocks": [{"type": "text", "bbox": [0, 0, 960, 540], "font_size": 0, "bold": False, "n_lines": 1, **s}
+                                                 for s in p["segments"]],
+                   "time_start": p["time_start"], "time_end": p["time_end"], "image_ids": [], "char_count": len(p["text"]),
+                   "ocr": None, "extraction": {"engine": "whisper"}}
+            await col(C.PAGES).replace_one({"_id": rec["_id"]}, rec, upsert=True)
+            picture = await media.frame(path, min(p["time_start"] + 1, info.duration / 2 if i == 0 else info.duration), tmp / "frame.jpg") if info.video else None
+            if picture:
+                ref = await storage.put(picture, f"page_{p['page_number']}.jpg", "image/jpeg", doc_id, "page")
+                await col(C.IMAGES).insert_one({"_id": new_id(), "doc_id": doc_id, "page_number": p["page_number"], "kind": "page_render",
+                                                "bbox": [0, 0, 960, 540], "mime": "image/jpeg", "storage_ref": ref, "created_at": now()})
+            await _progress(doc_id, "chunking", i + 1, len(pages))
+    chunks = media.build_chunks(pages, Path(filename).stem)
+    await _index_chunks(doc_id, chunks)
+    await _progress(doc_id, "profiling", 0, 1)
+    await _set(doc_id, status="ready", page_count=len(pages), chunk_count=len(chunks), image_count=0, ocr_pages=0,
+               metadata={"language": language} if language else {}, page_times=[[p["time_start"], p["time_end"]] for p in pages],
+               profile=await _profile(doc_id, filename, [p["text"] for p in pages]),
+               progress={"stage": "done", "done": 1, "total": 1, "percent": 100})
+    log.info("Recording %s ready: %s, %d segments, %d chunks", doc_id, media.clock(info.duration), len(segments), len(chunks))
+
+
+def _only_pages(pdf, pages: list[int]) -> bytes:
+    if len(pages) == pdf.page_count:
+        return pdf.tobytes()
+    part = fitz.open()
+    for n in pages:
+        part.insert_pdf(pdf, from_page=n, to_page=n)
+    return part.tobytes()
+
+
+async def _docling_pass(doc_id: str, pdf, pages: list[int], page_records: list[dict]) -> None:
+    """Replace the basic extraction of `pages` with Docling's, page by page. Failures keep what we have."""
+    done, total = 0, len(pages)
     await _progress(doc_id, "docling", 0, total)
     try:
-        data = await asyncio.to_thread(pdf.tobytes)
+        data = await asyncio.to_thread(_only_pages, pdf, pages)
         async for page in docling_client.extract(data, total):
-            rec = page_records[page["page_number"] - 1]
+            rec = page_records[pages[page["page_number"] - 1]]
             blocks = docling_client.to_blocks(page, rec["width"], rec["height"])
             text = "\n\n".join(b["text"] for b in blocks)
             # never trade a page with text for an (almost) empty one
@@ -230,14 +302,16 @@ async def _docling_pass(doc_id: str, pdf, total: int, page_records: list[dict]) 
 
 
 def _ocr_enabled() -> bool:
-    from app.config import settings
-
     return settings.OCR_WITH_VLM and bool(settings.GROQ_API_KEY)
 
 
 async def _cleanup_derived(doc_id: str) -> None:
     """Remove derived data (for reprocessing) but keep the original file."""
     images = col(C.IMAGES)
+    d = await col(C.DOCUMENTS).find_one({"_id": doc_id}, {"file_ref": 1, "media_ref": 1})
+    if d and d.get("media_ref") and d["media_ref"] != d["file_ref"]:
+        await delete_ref(d["media_ref"])
+        await col(C.DOCUMENTS).update_one({"_id": doc_id}, {"$unset": {"media_ref": 1}})
     async for im in images.find({"doc_id": doc_id}, {"storage_ref": 1}):
         try:
             await delete_ref(im["storage_ref"])

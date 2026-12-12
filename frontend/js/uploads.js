@@ -1,12 +1,13 @@
 // Upload manager: a centred progress dialog with "Run in background" and "Cancel upload",
 // plus a small pill that stays visible while uploads continue in the background.
 import { api } from './api.js';
-import { el, fmtBytes, icon, toast } from './ui.js';
+import { clock, docLength, el, fmtBytes, icon, toast } from './ui.js';
 
 // share of the overall bar each phase takes, so the bar only ever moves forward
-const STAGES = { queued: [30, 30], extracting: [30, 42], docling: [42, 70], ocr: [70, 74], chunking: [74, 75], embedding: [75, 96], profiling: [96, 98], done: [100, 100] };
+const STAGES = { queued: [30, 30], reading: [30, 32], transcribing: [32, 70], waiting: [32, 70], converting: [70, 73], extracting: [30, 42], docling: [42, 70], ocr: [70, 74], chunking: [74, 75], embedding: [75, 96], profiling: [96, 98], done: [100, 100] };
 const STAGE_TEXT = {
   queued: 'Waiting to be processed', extracting: 'Rendering pages', docling: 'Reading text and tables with Docling', ocr: 'Reading scanned pages',
+  reading: 'Reading the recording', transcribing: 'Writing down what is said', waiting: 'Waiting for the transcription limit to reset', converting: 'Preparing it for playback',
   chunking: 'Splitting into chunks', embedding: 'Building the search index', profiling: 'Summarising the document',
 };
 const ACTIVE = ['uploading', 'processing'];
@@ -148,11 +149,11 @@ export class UploadManager {
 
   describe(it) {
     if (it.phase === 'uploading') return it.pct < 1 ? `Uploading ${fmtBytes(it.file.size * it.pct)} of ${fmtBytes(it.file.size)}` : 'Saving file…';
-    if (it.phase === 'ready') return it.duplicate ? 'Already in your library, reusing it' : `Ready · ${it.doc?.page_count ?? '?'} pages · ${it.doc?.chunk_count ?? '?'} chunks`;
+    if (it.phase === 'ready') return it.duplicate ? 'Already in your library, reusing it' : `Ready · ${docLength(it.doc || {})}`;
     if (it.phase === 'failed') return it.error;
     if (it.phase === 'cancelled') return 'Cancelled';
     const p = it.doc?.progress || {};
-    return `${STAGE_TEXT[p.stage] || 'Processing'}${p.total > 1 ? ` (${p.done} of ${p.total})` : ''}`;
+    return `${STAGE_TEXT[p.stage] || 'Processing'}${['transcribing', 'waiting'].includes(p.stage) ? ` (${clock(p.done)} of ${clock(p.total)})` : p.total > 1 ? ` (${p.done} of ${p.total})` : ''}`;
   }
 
   // Updates existing nodes only, never rebuilds them, so nothing flickers.

@@ -17,16 +17,16 @@ log = logging.getLogger(__name__)
 MAP_SYSTEM = """You summarise a section of a long document faithfully.
 - Keep every important fact, figure, name, date, definition, decision and conclusion.
 - Never add information that is not in the text. No opinions.
-- After each point add its page in the form (p. N).
+- After each point add its page in the form (p. N). If the text is a recording with [m:ss] marks, add the time (m:ss) instead.
 - Use compact bullet points. Write in English unless told otherwise."""
 
 REDUCE_SYSTEM = """You merge partial summaries of consecutive parts of ONE document into a single coherent summary.
 - Use only the information in the partial summaries; do not invent anything.
-- Remove repetition, keep the logical order, keep page references (p. N) for key facts."""
+- Remove repetition, keep the logical order, keep page references (p. N) or times (m:ss) for key facts."""
 
 FINAL_SYSTEM = """You write the final summary of a document from section summaries.
 - Use ONLY information in the section summaries. Do not invent or generalise beyond them.
-- Structure: a one-paragraph overview, then the key points by theme/section with page references (p. N), then conclusions/outcomes if present.
+- Structure: a one-paragraph overview, then the key points by theme/section with page references (p. N) or times (m:ss), then conclusions/outcomes if present.
 - Follow the user's instructions on length, focus and language."""
 
 TRANSLATE_SYSTEM = """You are a professional translator. Translate the given document text into {lang}.
@@ -36,7 +36,7 @@ TRANSLATE_SYSTEM = """You are a professional translator. Translate the given doc
 
 
 async def _map_summary(doc: dict, batch: dict, focus: str | None) -> tuple[str, str | None]:
-    key = cache_key("sum", doc["_id"], batch["pages"], focus or "")
+    key = cache_key("sum", doc["_id"], batch["pages"], (focus or "") + ("|timed" if doc.get("page_times") else ""))
     cached = await cache_get(key)
     if cached:
         return cached, None
@@ -89,7 +89,8 @@ async def _reduce(parts: list[str], doc: dict) -> list[str]:
 
 async def summarize_doc(ctx: AgentContext, doc: dict, pages: list[int] | None) -> tuple[str, list[str], list[int]]:
     page_docs = await load_pages(doc["_id"], pages, {"text": 1, "page_number": 1})
-    batches = page_batches(page_docs)
+    recording = bool(doc.get("page_times"))
+    batches = page_batches(page_docs, number=not recording)  # without page marks the model uses the [m:ss] ones
     if not batches:
         return "_This document has no extractable text._", [], []
     focus = ctx.route.focus
@@ -147,7 +148,8 @@ async def summary(ctx: AgentContext) -> AgentResult:
         warnings = []
     except llm.LLMUnavailable:
         answer, warnings = combined, [LLM_DOWN_MESSAGE + " Showing the section summaries instead."]
-    citations = [{"label": d["filename"], "doc_id": d["_id"], "filename": d["filename"], "pages": used}
+    citations = [{"label": d["filename"], "doc_id": d["_id"], "filename": d["filename"], "pages": used,
+                  **({"time": 0.0} if d.get("page_times") else {})}
                  for d, _, used in per_doc]
     return AgentResult(answer=answer, citations=citations, store_response=False, grounded=None,
                        models=sorted(set(models)), warnings=warnings,

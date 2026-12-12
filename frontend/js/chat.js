@@ -1,8 +1,8 @@
 // Chat thread: history rendering, streaming agent timeline, answers with citations,
-// interactive fact-check / proofreading results.
+// interactive proofreading results.
 import { api } from './api.js';
 import { md } from './markdown.js';
-import { copyText, el, esc, icon, timeAgo, toast } from './ui.js';
+import { clock, copyText, el, esc, icon, isRecording, timeAgo, toast } from './ui.js';
 
 export const INTENTS = {
   page_content: { label: 'Page lookup', icon: 'file', color: '#60a5fa' },
@@ -11,8 +11,9 @@ export const INTENTS = {
   translation: { label: 'Translation', icon: 'globe', color: '#22d3ee' },
   chat_history: { label: 'Chat memory', icon: 'history', color: '#f472b6' },
   image_qa: { label: 'Vision', icon: 'image', color: '#fb923c' },
-  fact_check: { label: 'Fact check', icon: 'shield', color: '#facc15' },
+  fact_check: { label: 'Fact check', icon: 'shield', color: '#facc15' }, // only in older sessions
   proofread: { label: 'Proofread', icon: 'type', color: '#4ade80' },
+  clarify: { label: 'Which one?', icon: 'help', color: '#fbbf24' },
   smalltalk: { label: 'Assistant', icon: 'msg', color: '#94a3b8' },
   out_of_context: { label: 'Out of scope', icon: 'ban', color: '#f87171' },
 };
@@ -24,6 +25,7 @@ function stepText(name, d) {
     case 'retrieved': return [`Found ${d.hits} relevant passages`, `best match ${(d.best_score * 100).toFixed(0)}%`];
     case 'answering': return ['Writing a grounded answer', d.sources ? `${d.sources} sources in context` : 'from the page text'];
     case 'verifying': return ['Verifying every claim', 'checking the answer against the sources'];
+    case 'locating': return ['Finding the exact moment', 'checking which words in the recording back the answer'];
     case 'correcting': return ['Removing unsupported claims', `${(d.unsupported || []).length} claim(s) flagged`];
     case 'loaded_pages': return ['Loaded pages from the database', `pages ${(d.pages || []).join(', ')}`];
     case 'map': return [`Reading ${d.doc}`, `${d.batches} sections processed in parallel`];
@@ -31,8 +33,6 @@ function stepText(name, d) {
     case 'final': return ['Composing the final summary', ''];
     case 'translating': return [`Translating ${d.doc}`, `${d.blocks || 1} call(s) in parallel, each shown when it finishes`];
     case 'vision': return ['Looking at the images', `${d.images} image(s) sent to the vision model`];
-    case 'fact_check': return ['Fact-checking', `${d.target} against ${d.reference}`];
-    case 'claims': return [`Extracted ${d.count} claims`, 'gathering evidence for each one'];
     case 'proofreading': return [`Proofreading ${d.doc}`, `${d.batches} part(s) in parallel`];
     default: return [String(d.step || name).replace(/_/g, ' '), ''];
   }
@@ -47,8 +47,22 @@ function normalize(m) {
   }
   const meta = m.meta || {};
   return { id: m.id, answer: m.content, intent: m.intent, citations: m.citations || [], grounded: meta.grounded,
-    warnings: meta.warnings || [], models: meta.models || [], elapsed: meta.elapsed_s, route: meta.route, data: {},
+    warnings: meta.warnings || [], models: meta.models || [], elapsed: meta.elapsed_s, route: meta.route, data: { clarify: meta.clarify },
     stored: m.response_stored !== false, created: m.created_at, replyTo: m.reply_to };
+}
+
+/** Times in an answer about one recording ("at 4:14") become buttons that play from there. */
+function linkTimes(root, citations) {
+  const docs = [...new Set(citations.filter((c) => Number.isFinite(c.time)).map((c) => c.doc_id))];
+  if (docs.length !== 1 || citations.some((c) => c.doc_id !== docs[0])) return;
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walk.nextNode()) if (!walk.currentNode.parentElement.closest('button, a, code')) nodes.push(walk.currentNode);
+  for (const n of nodes) {
+    const parts = n.data.split(/(?<![\d:])((?:\d{1,2}:)?\d{1,3}:[0-5]\d)(?![\d:])/);
+    if (parts.length < 3) continue;
+    n.replaceWith(...parts.map((t, i) => (i % 2 ? el('button', { class: 'time-link', title: `Play from ${t}`, dataset: { time: t.split(':').reduce((a, x) => a * 60 + +x, 0), doc: docs[0] }, text: t }) : t)));
+  }
 }
 
 export class Chat {
@@ -95,13 +109,14 @@ export class Chat {
     const first = ready[0];
     const sugg = [];
     if (first) {
-      sugg.push(['layers', 'Summarize the whole document', 'Parallel map-reduce over every page']);
-      sugg.push(['file', 'What is on page 1?', 'Straight from the page text, no search']);
-      sugg.push(['search', 'What are the key figures and dates mentioned?', 'Hybrid search with cited sources']);
-      sugg.push(['image', 'Describe the images on page 1', 'Vision model reads the page']);
-      sugg.push(['globe', 'Translate page 1 into Hindi', 'Faithful page-wise translation']);
-      sugg.push(['type', 'Check the document for spelling and grammar mistakes', 'Proofreading with locations']);
-      if (ready.length > 1) sugg.splice(2, 0, ['shield', `Fact-check ${ready[0].filename} against ${ready[1].filename}`, 'Claim-by-claim verification']);
+      const rec = isRecording(first);
+      sugg.push(['layers', rec ? `Summarize this ${first.kind}` : 'Summarize the whole document', 'Parallel map-reduce over every page']);
+      if (rec) sugg.push(['play', 'What is said at 1:00?', 'Jumps to that moment and plays it'], ['search', 'What are the main points, and when are they mentioned?', 'Answers with times you can play']);
+      else sugg.push(['file', 'What is on page 1?', 'Straight from the page text, no search']);
+      if (!rec) sugg.push(['search', 'What are the key figures and dates mentioned?', 'Hybrid search with cited sources']);
+      if (!rec) sugg.push(['image', 'Describe the images on page 1', 'Vision model reads the page']);
+      if (!rec) sugg.push(['globe', 'Translate page 1 into Hindi', 'Faithful page-wise translation']);
+      if (!rec) sugg.push(['type', 'Check the document for spelling and grammar mistakes', 'Proofreading with locations']);
     }
     const wrap = el('div', { class: 'empty-session' });
     wrap.innerHTML = `
@@ -156,9 +171,10 @@ export class Chat {
       ans.innerHTML = `<div class="not-stored">${icon('info', 16)}<div><b>${meta.label} not kept in memory</b><span>Long ${meta.label.toLowerCase()} results aren't stored, to keep the session memory small. ${question ? 'Run it again to regenerate (cached parts come back instantly).' : ''}</span></div>${question ? `<button class="btn ghost sm" data-act="retry">${icon('refresh', 14)} Regenerate</button>` : ''}</div>`;
       n.querySelector('[data-act="copy"]').remove();
     } else {
-      // the interactive fact-check / proofread views replace the markdown table: keep only the headline
-      const interactive = (r.intent === 'fact_check' && r.data?.results?.length) || (r.intent === 'proofread' && r.data?.issues?.length);
-      ans.innerHTML = md(interactive ? r.answer.split(/\n\s*\n/)[0] : r.answer);
+      // the interactive proofread view replaces the markdown table: keep only the headline
+      const interactive = r.intent === 'proofread' && r.data?.issues?.length;
+      ans.innerHTML = md(interactive || r.data?.clarify ? r.answer.split(/\n\s*\n/)[0] : r.answer);
+      linkTimes(ans, r.citations || []);
       if (animate) {
         [...ans.children].forEach((c, i) => { c.classList.add('reveal'); c.style.animationDelay = `${Math.min(i, 24) * 55}ms`; });
       }
@@ -166,7 +182,9 @@ export class Chat {
     if (r.warnings?.length) {
       n.querySelector('.extras').append(el('div', { class: 'warning', html: `${icon('alert', 15)}<div>${r.warnings.map(esc).join('<br>')}</div>` }));
     }
-    if (r.intent === 'fact_check' && r.data?.results) n.querySelector('.extras').append(this.factCheckView(r.data));
+    if (r.data?.clarify) {
+      n.querySelector('.extras').append(el('div', { class: 'choices' }, r.data.clarify.options.map((o) => el('button', { class: 'choice', dataset: { choice: o.question }, text: o.label }))));
+    }
     if (r.intent === 'proofread' && r.data?.issues?.length) n.querySelector('.extras').append(this.proofView(r.data.issues));
     this.renderSources(n.querySelector('.sources'), r.citations || []);
     return n;
@@ -178,36 +196,16 @@ export class Chat {
     box.innerHTML = `<div class="sources-label">${icon('book', 13)} Sources</div>`;
     const row = el('div', { class: 'source-row' });
     usable.slice(0, 24).forEach((c, i) => {
-      const pg = c.pages.length > 1 ? `pp. ${c.pages[0]}–${c.pages[c.pages.length - 1]}` : `p. ${c.pages[0]}`;
+      const timed = Number.isFinite(c.time);
+      const pg = timed ? clock(c.time) : c.pages.length > 1 ? `pp. ${c.pages[0]}–${c.pages[c.pages.length - 1]}` : `p. ${c.pages[0]}`;
       const chip = el('button', { class: 'source-chip', dataset: { cite: c.label }, style: { animationDelay: `${300 + i * 40}ms` } });
       const tag = /^(S|E)\d|^p\d|^img\d/.test(c.label || '') ? c.label : String(i + 1);
-      chip.innerHTML = `<b>${esc(tag)}</b><span>${esc(c.filename || '')}</span><em>${pg}</em>${Number.isFinite(c.confidence) ? `<i class="conf" title="How closely this source matches your question">${c.confidence}%</i>` : ''}`;
+      chip.classList.toggle('timed', timed);
+      if (timed) chip.title = `Play from ${clock(c.time)}`;
+      chip.innerHTML = `<b>${timed ? icon('play', 10) : esc(tag)}</b><span>${esc(c.filename || '')}</span><em>${pg}</em>${Number.isFinite(c.confidence) ? `<i class="conf" title="How closely this source matches your question">${c.confidence}%</i>` : ''}`;
       row.append(chip);
     });
     box.append(row);
-  }
-
-  factCheckView(data) {
-    const c = data.counts || {};
-    const total = Object.values(c).reduce((a, b) => a + b, 0) || 1;
-    const wrap = el('div', { class: 'fc' });
-    const seg = (k, cls) => (c[k] ? `<span class="${cls}" style="flex:${c[k]}" title="${k}: ${c[k]}"></span>` : '');
-    wrap.innerHTML = `
-      <div class="fc-bar">${seg('supported', 'ok')}${seg('contradicted', 'bad')}${seg('not_found', 'na')}${seg('unverified', 'uv')}</div>
-      <div class="fc-filters">
-        <button class="chip active" data-fc="all">All ${total}</button>
-        ${c.contradicted ? `<button class="chip bad" data-fc="contradicted">Contradicted ${c.contradicted}</button>` : ''}
-        ${c.not_found ? `<button class="chip na" data-fc="not_found">Not found ${c.not_found}</button>` : ''}
-        ${c.supported ? `<button class="chip ok" data-fc="supported">Supported ${c.supported}</button>` : ''}
-      </div>
-      <div class="fc-list">${data.results.map((x, i) => `
-        <details class="fc-item ${x.verdict}" data-v="${x.verdict}" style="animation-delay:${i * 30}ms">
-          <summary><span class="fc-dot"></span><span class="fc-claim">${esc(x.claim)}</span>${x.page ? `<button class="chip tiny" data-open-doc="${data.target_doc_id}" data-page="${x.page}">p.${x.page}</button>` : ''}</summary>
-          <p>${esc(x.explanation || '')}</p>
-          ${x.evidence.map((e, k) => `<button class="evidence" data-ev="${i}:${k}"><em>Reference p.${e.pages.join(', ')}${Number.isFinite(e.confidence) ? ` · ${e.confidence}% match` : ''}</em>${esc(e.snippet)}</button>`).join('')}
-        </details>`).join('')}</div>`;
-    wrap._data = data;
-    return wrap;
   }
 
   proofView(issues) {
@@ -314,6 +312,10 @@ export class Chat {
         this.scrollBottom();
       }
       this.onSent?.(result);
+      // the answer is in a recording: go to that moment and play it
+      const first = (result.answer || '').match(/\[(S\d+)\]/)?.[1];
+      const source = result.citations?.find((c) => c.label === first) || (first ? null : result.citations?.[0]);
+      if (!this.detached && source?.time_checked && Number.isFinite(source.time)) this.openCitation(source, body.question);
     } catch (e) {
       const err = el('div', { class: 'msg ai error enter' });
       err.innerHTML = `<div class="avatar"><div class="orb err"><span></span></div></div>
@@ -341,7 +343,7 @@ export class Chat {
   openCitation(c, question = '') {
     if (!c?.doc_id) return toast('That source is not available', 'warn');
     const boxes = (c.bboxes || []).filter((b) => b && b.bbox);
-    this.viewer.open(c.doc_id, boxes[0]?.page || c.pages?.[0] || 1, boxes, 'page', question);
+    this.viewer.open(c.doc_id, boxes[0]?.page || c.pages?.[0] || 1, boxes, 'page', question, c.time);
   }
 
   onClick(e) {
@@ -352,6 +354,10 @@ export class Chat {
     const msg = t.closest('.msg');
     const r = msg?._result;
 
+    const at = t.closest('.time-link');
+    if (at) return this.viewer.open(at.dataset.doc, 1, [], 'page', '', +at.dataset.time);
+    const choice = t.closest('[data-choice]');
+    if (choice) return this.onChoice?.(choice.dataset.choice);
     const cite = t.closest('[data-cite]');
     if (cite && r) {
       const c = r.citations.find((x) => x.label === cite.dataset.cite);
@@ -380,22 +386,6 @@ export class Chat {
       ].filter(([, v]) => v);
       tr.innerHTML = `<div class="kv">${rows.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div>`;
       return;
-    }
-    const open = t.closest('[data-open-doc]');
-    if (open) { e.preventDefault(); return this.viewer.open(open.dataset.openDoc, +open.dataset.page, []); }
-    const filter = t.closest('[data-fc]');
-    if (filter) {
-      const fc = filter.closest('.fc');
-      fc.querySelectorAll('[data-fc]').forEach((b) => b.classList.toggle('active', b === filter));
-      fc.querySelectorAll('.fc-item').forEach((it) => it.classList.toggle('hidden', filter.dataset.fc !== 'all' && it.dataset.v !== filter.dataset.fc));
-      return;
-    }
-    const ev = t.closest('[data-ev]');
-    if (ev) {
-      const data = ev.closest('.fc')._data;
-      const [i, k] = ev.dataset.ev.split(':').map(Number);
-      const e2 = data.results[i].evidence[k];
-      return this.viewer.open(e2.doc_id, e2.bboxes?.[0]?.page || e2.pages[0], e2.bboxes || [], 'page', data.results[i].claim);
     }
     const pr = t.closest('[data-proof]');
     if (pr) {

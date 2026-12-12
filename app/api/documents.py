@@ -1,18 +1,19 @@
 """Document upload, processing status, page / chunk / image access."""
 import asyncio
 import hashlib
+import re
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
-from fastapi.responses import Response
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import Response, StreamingResponse
 
 from app.api.projects import get_project_or_404
 from app.api.schemas import DocumentMove, doc_out
 from app.config import settings
 from app.db.mongo import C, col
-from app.db.storage import StorageError, get_bytes, get_storage
-from app.services import confidence, ingestion
+from app.db.storage import StorageError, file_size, get_bytes, get_storage, read_range
+from app.services import confidence, ingestion, media
 from app.services.extraction import SUPPORTED_EXT
 from app.utils.text import new_id, now
 
@@ -30,16 +31,19 @@ async def _get_doc(doc_id: str) -> dict:
 async def upload(file: UploadFile = File(...), force: bool = Query(False, description="Re-process even if an identical file exists"),
                  project_id: str | None = Query(None, description="Project to store it in; omit for global")):
     ext = Path(file.filename or "").suffix.lower()
-    if ext not in SUPPORTED_EXT:
-        raise HTTPException(415, f"Unsupported file type '{ext}'. Supported: {', '.join(sorted(SUPPORTED_EXT))}")
+    recording = media.is_media(file.filename)
+    if ext not in SUPPORTED_EXT and not recording:
+        raise HTTPException(415, f"Unsupported file type '{ext}'. Supported: {', '.join(sorted(SUPPORTED_EXT | media.MEDIA_EXT))}")
     if project_id:
         await get_project_or_404(project_id)
-    data = await file.read()
-    if not data:
+    size = file.size or 0  # already on disk at this point, so recordings are never loaded into memory
+    limit = settings.MAX_MEDIA_UPLOAD_MB if recording else settings.MAX_UPLOAD_MB
+    if not size:
         raise HTTPException(400, "Empty file")
-    if len(data) > settings.MAX_UPLOAD_MB * 1024 * 1024:
-        raise HTTPException(413, f"File larger than {settings.MAX_UPLOAD_MB} MB")
-    sha = hashlib.sha256(data).hexdigest()
+    if size > limit * 1024 * 1024:
+        raise HTTPException(413, f"File larger than {limit} MB")
+    sha = (await asyncio.to_thread(hashlib.file_digest, file.file, "sha256")).hexdigest()
+    await file.seek(0)
     if not force:
         existing = await col(C.DOCUMENTS).find_one({
             "sha256": sha, "status": {"$in": ["ready", "processing", "queued"]},
@@ -47,9 +51,9 @@ async def upload(file: UploadFile = File(...), force: bool = Query(False, descri
         if existing:
             return {**doc_out(existing), "duplicate": True}
     doc_id = new_id()
-    ref = await get_storage().put(data, file.filename or f"upload{ext}", file.content_type or "application/octet-stream",
+    ref = await get_storage().put_file(file.file, file.filename or f"upload{ext}", file.content_type or "application/octet-stream",
                                   doc_id, "original")
-    rec = {"_id": doc_id, "filename": file.filename, "content_type": file.content_type, "size": len(data),
+    rec = {"_id": doc_id, "filename": file.filename, "content_type": file.content_type, "size": size,
            "sha256": sha, "file_ref": ref, "project_id": project_id, "status": "queued", "created_at": now(), "updated_at": now()}
     await col(C.DOCUMENTS).insert_one(rec)
     await ingestion.enqueue(doc_id)
@@ -124,11 +128,55 @@ async def reprocess(doc_id: str):
 
 
 @router.get("/{doc_id}/file", summary="Download the original file")
-async def original_file(doc_id: str):
+async def original_file(doc_id: str, request: Request):
     d = await _get_doc(doc_id)
+    if media.is_media(d["filename"]):
+        return await _ranged(request, d["file_ref"], d.get("content_type") or "application/octet-stream")
     data = await get_bytes(d["file_ref"])
     return Response(data, media_type=d.get("content_type") or "application/octet-stream",
                     headers={"Content-Disposition": f'inline; filename="{d["filename"]}"'})
+
+
+async def _ranged(request: Request, ref: str, content_type: str) -> Response:
+    """Send a file, or only the part asked for, which is how players jump to a moment."""
+    try:
+        size = await file_size(ref)
+    except StorageError as e:
+        raise HTTPException(404, "File not found") from e
+    first, last, status = 0, size - 1, 200
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"}
+    m = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("range", "").strip())
+    if m and (m[1] or m[2]):
+        if m[1]:
+            first, last = int(m[1]), min(last, int(m[2])) if m[2] else last
+        else:
+            first = max(0, size - int(m[2]))
+        if first > last:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        status = 206
+        headers["Content-Range"] = f"bytes {first}-{last}/{size}"
+    length = last - first + 1
+    return StreamingResponse(read_range(ref, first, length), status, {**headers, "Content-Length": str(length)}, content_type)
+
+
+async def _get_recording(doc_id: str) -> dict:
+    d = await _get_doc(doc_id)
+    if not d.get("media_ref"):
+        raise HTTPException(404, "Not a recording, or still being processed")
+    return d
+
+
+@router.get("/{doc_id}/media", summary="The recording, for playing (supports seeking)")
+async def play(doc_id: str, request: Request):
+    d = await _get_recording(doc_id)
+    return await _ranged(request, d["media_ref"], d["media_type"])
+
+
+@router.get("/{doc_id}/transcript", summary="Everything said in a recording, with times in seconds")
+async def transcript(doc_id: str):
+    d = await _get_recording(doc_id)
+    pages = await col(C.PAGES).find({"doc_id": doc_id}, {"blocks": 1}).sort("page_number", 1).to_list(None)
+    return {"duration": d["duration"], "segments": [{k: b[k] for k in ("start", "end", "text")} for p in pages for b in p["blocks"]]}
 
 
 @router.get("/{doc_id}/pages", summary="Page-wise extracted text (paginated)")

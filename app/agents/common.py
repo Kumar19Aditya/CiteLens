@@ -16,7 +16,7 @@ async def load_pages(doc_id: str, pages: list[int] | None = None, projection: di
     q: dict = {"doc_id": doc_id}
     if pages:
         q["page_number"] = {"$in": pages}
-    proj = projection or {"text": 1, "page_number": 1, "doc_id": 1, "width": 1, "height": 1}
+    proj = projection or {"text": 1, "page_number": 1, "doc_id": 1, "width": 1, "height": 1, "time_start": 1}
     return await col(C.PAGES).find(q, proj).sort("page_number", 1).to_list(None)
 
 
@@ -31,7 +31,7 @@ def resolve_pages(pages: list[int], page_count: int) -> list[int]:
     return out
 
 
-def page_batches(pages: list[dict], budget: int | None = None) -> list[dict]:
+def page_batches(pages: list[dict], budget: int | None = None, number: bool = True) -> list[dict]:
     """Group consecutive pages into batches under a token budget; split over-long pages."""
     budget = budget or settings.MAP_BATCH_TOKENS
     batches: list[dict] = []
@@ -49,7 +49,7 @@ def page_batches(pages: list[dict], budget: int | None = None) -> list[dict]:
                 cur = {"pages": [], "text": "", "tokens": 0}
             if p["page_number"] not in cur["pages"]:
                 cur["pages"].append(p["page_number"])
-            cur["text"] += f"\n\n[Page {p['page_number']}]\n{piece}"
+            cur["text"] += f"\n\n[Page {p['page_number']}]\n{piece}" if number else f"\n\n{piece}"
             cur["tokens"] += pt
     if cur["pages"]:
         batches.append(cur)
@@ -79,7 +79,7 @@ def citations_from_sources(sources: list[Source], answer: str | None = None) -> 
             "label": s.label, "doc_id": s.doc_id, "filename": s.filename, "pages": s.pages,
             "section": s.section, "chunk_ids": s.chunk_ids, "bboxes": s.bboxes, "relevance": s.relevance,
             "confidence": s.confidence, "chunks": s.chunks,
-            "snippet": s.text[:300],
+            "snippet": s.text[:300], "time": s.time, "time_checked": s.time_checked,
         })
     return out
 
@@ -88,7 +88,8 @@ def page_citations(doc: dict, pages: list[dict]) -> list[dict]:
     return [{
         "label": f"p{p['page_number']}", "doc_id": doc["_id"], "filename": doc["filename"],
         "pages": [p["page_number"]],
-        "bboxes": [{"page": p["page_number"], "bbox": [0, 0, p.get("width", 0), p.get("height", 0)]}],
+        "bboxes": [{"page": p["page_number"], "bbox": [0, 0, p.get("width", 0), p.get("height", 0)]}] if p.get("time_start") is None else [],
+        "time": p.get("time_start"),
     } for p in pages]
 
 

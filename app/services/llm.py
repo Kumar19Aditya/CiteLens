@@ -83,6 +83,10 @@ def _clean(text: str) -> str:
     text = _THINK.sub("", text)
     if "<think>" in text:  # unterminated reasoning
         text = text.split("</think>")[-1] if "</think>" in text else ""
+    text = re.sub("[\u200b\u2060\ufeff]", "", text)  # invisible characters, which would hide citations from us
+    # [ S1 ] → [S1], [S1, S2] → [S1][S2]; joiners are only dropped here, because some scripts need them
+    text = re.sub(r"\[((?:[\s\u200c\u200d,;]*S\d+)+[\s\u200c\u200d]*)\]", lambda m: "".join(f"[{x}]" for x in re.findall(r"S\d+", m[1])), text)
+    text = re.sub(r"\s*【[\d:–\-\s]+】", "", text)  # a time used as a citation
     return _CITE.sub(lambda m: f"[{m.group(1)}]", text).strip()
 
 

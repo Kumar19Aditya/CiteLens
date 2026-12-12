@@ -4,7 +4,7 @@ import { Chat } from './chat.js';
 import { initCardEffects, initCitationPreview, initScrub } from './effects.js';
 import { pages, syncList } from './pages.js';
 import { Palette } from './palette.js';
-import { confirmDialog, debounce, el, esc, icon, modal, timeAgo, toast } from './ui.js';
+import { confirmDialog, debounce, docIcon, docLength, el, esc, icon, modal, timeAgo, toast } from './ui.js';
 import { UploadManager } from './uploads.js';
 import { moveInk, Viewer } from './viewer.js';
 
@@ -28,7 +28,6 @@ const MODES = [
   ['summary', 'Summarize', 'layers', 'Whole document or a page range'],
   ['translation', 'Translate', 'globe', 'Page-wise translation'],
   ['image_qa', 'Images', 'image', 'Ask the vision model'],
-  ['fact_check', 'Fact-check', 'shield', 'Verify against a reference document'],
   ['proofread', 'Proofread', 'type', 'Spelling & grammar'],
 ];
 const PLACEHOLDER = {
@@ -36,7 +35,6 @@ const PLACEHOLDER = {
   summary: 'e.g. Summarize the whole document in 10 bullet points',
   translation: 'e.g. Translate pages 1-3',
   image_qa: 'e.g. What does the chart on page 4 show?',
-  fact_check: 'e.g. Check the figures in this report',
   proofread: 'e.g. Check pages 1-5 for spelling mistakes',
 };
 
@@ -72,6 +70,7 @@ initCardEffects(document.body);
 const scrubbedPage = initScrub($('#page'), (id) => state.docMap.get(id));
 initCitationPreview($('#messages'));
 chat.onSuggestion = (q) => ask(q);
+chat.onChoice = (q) => { setMode('auto'); ask(q, { clarify: false }); };
 chat.onAttach = () => attachDocsFlow();
 chat.onRetry = (body) => chat.send(body);
 
@@ -99,6 +98,7 @@ async function navigate() {
   state.route = r;
   document.body.classList.remove('sidebar-open');
   closeMenus();
+  viewer.player?.pause(); // a recording must not keep talking over another page
   if (r.name === 'session' && r.id) return selectSession(r.id);
   if (!pages[r.name] || (r.name === 'project' && !ctx.project(r.id))) {
     if (r.name === 'project') toast('That project no longer exists', 'warn');
@@ -184,7 +184,7 @@ async function loadDocs() {
   for (const d of state.docs) {
     const prev = state.prevStatus.get(d.id);
     if (prev && prev !== d.status && !uploads.visible) {
-      if (d.status === 'ready') toast(`${d.filename} is ready — ${d.page_count} pages`, 'ok', 5000);
+      if (d.status === 'ready') toast(`${d.filename} is ready — ${docLength(d)}`, 'ok', 5000);
       if (d.status === 'failed') toast(`${d.filename} failed: ${d.error || 'unknown error'}`, 'err', 7000);
     }
     state.prevStatus.set(d.id, d.status);
@@ -286,7 +286,7 @@ async function deleteSession(id) {
 function docChecklist(docs, checked = []) {
   if (!docs.length) return `<div class="empty small">${icon('book', 22)}<p>No documents available yet.</p></div>`;
   const row = (d) => `<label class="check-item"><input type="checkbox" value="${d.id}" ${checked.includes(d.id) ? 'checked' : ''}>
-    <span class="box">${icon('check', 12)}</span><span class="ci-main"><b>${esc(d.filename)}</b><small>${d.status === 'ready' ? `${d.page_count} pages` : esc(d.status)}</small></span></label>`;
+    <span class="box">${icon('check', 12)}</span><span class="ci-main"><b>${esc(d.filename)}</b><small>${d.status === 'ready' ? docLength(d) : esc(d.status)}</small></span></label>`;
   const own = docs.filter((d) => d.project_id);
   const global = docs.filter((d) => !d.project_id);
   return `<div class="checklist">${own.length ? `<div class="ck-head">Project documents</div>${own.map(row).join('')}` : ''}${global.length ? `<div class="ck-head">Global documents</div>${global.map(row).join('')}` : ''}</div>`;
@@ -459,7 +459,7 @@ function paletteItems() {
     { group: 'Go to', label: 'Documents', icon: 'book', hint: 'Page', run: go('#/documents') },
     ...state.sessions.map((s) => ({ group: 'Sessions', label: s.name, icon: 'msg', hint: s.project_id ? ctx.project(s.project_id)?.name : 'Session', run: go(`#/session/${s.id}`) })),
     ...state.projects.map((p) => ({ group: 'Projects', label: p.name, icon: 'layers', hint: 'Project', run: go(`#/project/${p.id}`) })),
-    ...state.docs.filter((d) => d.status === 'ready').map((d) => ({ group: 'Documents', label: d.filename, icon: 'file', hint: `${d.page_count} pages`, run: () => viewer.open(d.id, 1) })),
+    ...state.docs.filter((d) => d.status === 'ready').map((d) => ({ group: 'Documents', label: d.filename, icon: docIcon(d), hint: docLength(d), run: () => viewer.open(d.id, 1) })),
   ];
 }
 
@@ -592,15 +592,11 @@ function setMode(m) {
 
 function updateComposerExtras() {
   const box = $('#extras');
-  const docs = sessionDocs().filter((d) => d.status === 'ready');
   let html = '';
   if (state.mode === 'translation') {
     const langs = ['Hindi', 'English', 'Spanish', 'French', 'German', 'Arabic', 'Chinese', 'Japanese', 'Bengali', 'Tamil', 'Marathi', 'Portuguese', 'Russian'];
     const cur = localStorage.getItem('askai.lang') || 'Hindi';
     html = `<label class="extra">${icon('globe', 13)}<span>into</span><select id="langSel">${langs.map((l) => `<option ${l === cur ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
-  } else if (state.mode === 'fact_check') {
-    html = docs.length < 2 ? `<span class="extra warn">${icon('alert', 13)}Add a second (reference) document to this session</span>`
-      : `<label class="extra">${icon('book', 13)}<span>reference</span><select id="refSel">${docs.map((d, i) => `<option value="${d.id}" ${i === docs.length - 1 ? 'selected' : ''}>${esc(d.filename)}</option>`).join('')}</select></label>`;
   }
   if (box._html === html) return; // keep the user's selection
   box._html = html;
@@ -620,13 +616,12 @@ function submit() {
   ask(q);
 }
 
-function ask(question) {
+function ask(question, options = {}) {
   if (!state.session) { toast('Create or select a session first', 'warn'); return; }
   if (chat.busy) { toast('Still answering the previous question', 'info'); return; }
-  const body = { question };
+  const body = { question, ...options };
   if (state.mode !== 'auto') body.intent = state.mode;
   if (state.mode === 'translation') body.target_language = $('#langSel')?.value || 'Hindi';
-  if (state.mode === 'fact_check' && $('#refSel')) body.reference_doc_id = $('#refSel').value;
   $('#input').value = '';
   autoGrow();
   chat.send(body);
