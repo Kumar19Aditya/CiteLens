@@ -51,6 +51,10 @@ class Settings(BaseSettings):
 
     # ── Audio and video ────────────────────────────────
     TRANSCRIBE_MODELS: str = "whisper-large-v3,whisper-large-v3-turbo"
+    READ_SCREEN_TEXT: bool = True  # read all text shown in videos on this machine (needs the Docling environment)
+    MAX_SCREEN_READS: int = 300  # per video; about 2.5 s each
+    DESCRIBE_VIDEO: bool = True  # describe what videos show with the vision model, so it can be searched
+    MAX_VIDEO_PICTURES: int = 40  # per video; each one costs roughly 1500 tokens of the vision model
     TRANSCRIBE_DEADLINE_S: float = 7200.0  # longest wait for Groq's rate limit before giving up on a recording
 
     # ── Embeddings ─────────────────────────────────────

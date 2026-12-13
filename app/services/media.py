@@ -2,7 +2,7 @@
 
 ffmpeg reads the file; Groq's Whisper turns the sound into timed segments. The transcript is cut into
 "pages" of about two minutes, so everything built for documents (search, summaries, translation) works
-on recordings too. Only speech is searchable: what is merely shown on screen is not.
+on recordings too. What a video shows is handled in visuals.py.
 """
 import asyncio
 import difflib
@@ -82,8 +82,14 @@ def sound_alikes(question: str, spoken: str, known: str) -> list[tuple[str, str]
     return out
 
 
+def page_at(doc: dict, t: float) -> int:
+    """The transcript page that covers a moment."""
+    times = doc.get("page_times") or []
+    return next((i for i, (_, end) in enumerate(times, 1) if t < end), len(times) or 1)
+
+
 # ── ffmpeg ────────────────────────────────────────────────────
-def _ffmpeg() -> str:
+def ffmpeg_path() -> str:
     exe = shutil.which("ffmpeg")
     if not exe:
         try:
@@ -95,11 +101,11 @@ def _ffmpeg() -> str:
     return exe
 
 
-async def _run(*args: str, ok: bool = True) -> str:
+async def run_ffmpeg(*args: str, ok: bool = True) -> str:
     """Run ffmpeg and return its log. Killed if the task is cancelled."""
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
     # Popen + thread rather than asyncio subprocesses: those fail under `uvicorn --reload` on Windows
-    proc = subprocess.Popen([_ffmpeg(), "-hide_banner", "-nostdin", "-y", *args], stdin=subprocess.DEVNULL,
+    proc = subprocess.Popen([ffmpeg_path(), "-hide_banner", "-nostdin", "-y", *args], stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=flags)
     try:
         _, err = await asyncio.to_thread(proc.communicate)
@@ -134,9 +140,9 @@ def parse_info(text: str, ext: str) -> Info:
 
 
 async def probe(path: Path) -> Info:
-    info = parse_info(await _run("-i", str(path), ok=False), path.suffix.lower())
+    info = parse_info(await run_ffmpeg("-i", str(path), ok=False), path.suffix.lower())
     if info.duration <= 0:  # e.g. browser recordings don't store their length: read the whole file to find out
-        times = re.findall(r"time=(\d+):(\d\d):(\d\d(?:\.\d+)?)", await _run("-i", str(path), "-vn", "-f", "null", "-"))
+        times = re.findall(r"time=(\d+):(\d\d):(\d\d(?:\.\d+)?)", await run_ffmpeg("-i", str(path), "-vn", "-f", "null", "-"))
         if times:
             info.duration = int(times[-1][0]) * 3600 + int(times[-1][1]) * 60 + float(times[-1][2])
     if info.duration <= 0:
@@ -148,18 +154,18 @@ async def make_playable(path: Path, info: Info, out_dir: Path) -> tuple[Path, st
     """A copy every browser can play and seek in."""
     if not info.video:
         out = out_dir / "playable.m4a"
-        await _run("-i", str(path), "-map", "0:a:0", "-vn", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out))
+        await run_ffmpeg("-i", str(path), "-map", "0:a:0", "-vn", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out))
         return out, "audio/mp4"
     out = out_dir / "playable.mp4"
     picture = ["-c:v", "copy"] if info.copy_video else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-pix_fmt", "yuv420p",
                                                       "-vf", "scale=-2:'trunc(min(720,ih)/2)*2'"]
-    await _run("-i", str(path), "-map", "0:v:0", "-map", "0:a:0", *picture, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out))
+    await run_ffmpeg("-i", str(path), "-map", "0:v:0", "-map", "0:a:0", *picture, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out))
     return out, "video/mp4"
 
 
 async def frame(path: Path, at: float, out: Path) -> bytes | None:
     try:
-        await _run("-ss", f"{at:.2f}", "-i", str(path), "-map", "0:v:0", "-frames:v", "1", "-vf", "scale='min(960,iw)':-2", "-q:v", "4", str(out))
+        await run_ffmpeg("-ss", f"{at:.2f}", "-i", str(path), "-map", "0:v:0", "-frames:v", "1", "-vf", "scale='min(960,iw)':-2", "-q:v", "4", str(out))
         return out.read_bytes()
     except (MediaError, OSError):
         return None
@@ -261,7 +267,7 @@ async def transcribe(path: Path, duration: float, tmp: Path, progress: Callable[
             last = start + WINDOW_S + EDGE_S >= duration
             await progress("transcribing", start)
             part = tmp / "part.mp3"
-            await _run("-ss", f"{start:.2f}", "-t", f"{WINDOW_S + EDGE_S:.2f}", "-i", str(path), "-map", "0:a:0", "-vn", "-ac", "1",
+            await run_ffmpeg("-ss", f"{start:.2f}", "-t", f"{WINDOW_S + EDGE_S:.2f}", "-i", str(path), "-map", "0:a:0", "-vn", "-ac", "1",
                        "-ar", "16000", "-b:a", "64k", str(part))
             got, words, lang = await _transcribe_window(client, part.read_bytes(), waiting)
             language = language or lang

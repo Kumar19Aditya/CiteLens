@@ -1,4 +1,4 @@
-// Chat thread: history rendering, streaming agent timeline, answers with citations,
+// Chat thread: history, live drafts that are confirmed once checked, answers with citations,
 // interactive proofreading results.
 import { api } from './api.js';
 import { md } from './markdown.js';
@@ -43,12 +43,12 @@ function normalize(m) {
   if (m.answer !== undefined) {
     return { id: m.message_id, answer: m.answer, intent: m.intent, citations: m.citations || [], grounded: m.grounded,
       warnings: m.warnings || [], models: m.models || [], elapsed: m.elapsed_s, route: m.route, data: m.data || {},
-      stored: m.response_stored, live: true };
+      corrected: m.corrected, stopped: m.stopped, stored: m.response_stored, live: true };
   }
   const meta = m.meta || {};
   return { id: m.id, answer: m.content, intent: m.intent, citations: m.citations || [], grounded: meta.grounded,
     warnings: meta.warnings || [], models: meta.models || [], elapsed: meta.elapsed_s, route: meta.route, data: { clarify: meta.clarify },
-    stored: m.response_stored !== false, created: m.created_at, replyTo: m.reply_to };
+    corrected: meta.corrected, stopped: meta.stopped, stored: m.response_stored !== false, created: m.created_at, replyTo: m.reply_to };
 }
 
 /** Times in an answer about one recording ("at 4:14") become buttons that play from there. */
@@ -97,7 +97,7 @@ export class Chat {
       if (m.role === 'user') this.container.append(this.userNode(m.content, m.created_at, false));
       else {
         const q = byId.get(m.reply_to)?.content;
-        this.container.append(this.answerNode(normalize(m), { question: q, animate: false }));
+        this.container.append(this.answerNode(normalize(m), { question: q }));
       }
     }
     this.scrollBottom(false);
@@ -111,7 +111,7 @@ export class Chat {
     if (first) {
       const rec = isRecording(first);
       sugg.push(['layers', rec ? `Summarize this ${first.kind}` : 'Summarize the whole document', 'Parallel map-reduce over every page']);
-      if (rec) sugg.push(['play', 'What is said at 1:00?', 'Jumps to that moment and plays it'], ['search', 'What are the main points, and when are they mentioned?', 'Answers with times you can play']);
+      if (rec) sugg.push(['play', 'What is said at 1:00?', 'Jumps to that moment and plays it'], ...(first.kind === 'video' ? [['image', 'What is shown on screen at 1:00?', 'Looks at the picture']] : []), ['search', 'What are the main points, and when are they mentioned?', 'Answers with times you can play']);
       else sugg.push(['file', 'What is on page 1?', 'Straight from the page text, no search']);
       if (!rec) sugg.push(['search', 'What are the key figures and dates mentioned?', 'Hybrid search with cited sources']);
       if (!rec) sugg.push(['image', 'Describe the images on page 1', 'Vision model reads the page']);
@@ -120,16 +120,10 @@ export class Chat {
     }
     const wrap = el('div', { class: 'empty-session' });
     wrap.innerHTML = `
-      <div class="orb big"><span></span></div>
       <h2>${first ? 'What would you like to know?' : 'Add a document to get started'}</h2>
-      <p class="muted">${first
-        ? `Ask anything about ${ready.length > 1 ? `your ${ready.length} documents` : `<b>${esc(first.filename)}</b>`}. Every answer is grounded in the text and cites its sources.`
-        : docs.length ? 'Your documents are still processing — you can ask as soon as they are ready.' : 'Upload or attach a PDF, then ask questions about it.'}</p>
-      ${first ? '' : `<button class="btn primary" data-act="attach">${icon('clip')} Attach a document</button>`}
-      <div class="sugg-grid">${sugg.map(([ic, q, sub], i) => `
-        <button class="sugg" data-ask="${esc(q)}" style="animation-delay:${80 + i * 60}ms">
-          <span class="sugg-ic">${icon(ic, 18)}</span><span><b>${esc(q)}</b><small>${esc(sub)}</small></span>
-        </button>`).join('')}</div>`;
+      ${first ? '' : `<p class="muted">${docs.length ? 'Your documents are still processing. You can ask as soon as they are ready.' : 'Upload or attach a file, then ask questions about it.'}</p>
+        <button class="btn primary" data-act="attach">${icon('clip')} Add a document</button>`}
+      <div class="sugg-list">${sugg.slice(0, 4).map(([ic, q]) => `<button class="sugg" data-ask="${esc(q)}">${icon(ic, 16)}<span>${esc(q)}</span></button>`).join('')}</div>`;
     this.container.append(wrap);
   }
 
@@ -140,29 +134,27 @@ export class Chat {
     return n;
   }
 
-  answerNode(r, { question, animate = true } = {}) {
+  answerNode(r, { question } = {}) {
     const meta = INTENTS[r.intent] || INTENTS.smalltalk;
-    const n = el('div', { class: `msg ai${animate ? ' enter' : ''}`, style: { '--ic': meta.color } });
+    const n = el('div', { class: 'msg ai' });
     n._result = r;
     n._question = question;
-    const badges = [`<span class="intent-badge">${icon(meta.icon, 13)}${meta.label}</span>`];
-    if (r.grounded === true && !['smalltalk', 'out_of_context', 'chat_history'].includes(r.intent)) badges.push(`<span class="badge ok" title="Every claim was checked against the document">${icon('check', 12)}Verified</span>`);
-    if (r.grounded === false) badges.push(`<span class="badge warn" title="Some statements could not be verified">${icon('alert', 12)}Partially verified</span>`);
-    if (r.route?.pages?.length && r.intent !== 'contextual') badges.push(`<span class="badge">pages ${esc(r.route.pages.slice(0, 6).join(', '))}${r.route.pages.length > 6 ? '…' : ''}</span>`);
-    const right = [r.elapsed ? `${r.elapsed}s` : '', r.created ? timeAgo(r.created) : ''].filter(Boolean).join(' · ');
-
+    const factual = !['smalltalk', 'out_of_context', 'chat_history', 'clarify'].includes(r.intent);
+    const status = r.stopped ? ['warn', 'ban', 'Stopped, not checked', 'You stopped this answer before it was checked against the document']
+      : !factual ? null : r.grounded === true && r.citations?.length ? ['ok', 'check', 'Verified', 'Every claim was checked against the document']
+        : r.grounded === false ? ['warn', 'alert', 'Partly verified', 'Some statements could not be verified'] : null;
     n.innerHTML = `
-      <div class="avatar"><div class="orb"><span></span></div></div>
       <div class="card">
-        <div class="card-head">${badges.join('')}<span class="spacer"></span><span class="muted small">${right}</span></div>
         <div class="answer md"></div>
         <div class="extras"></div>
         <div class="sources"></div>
         <div class="card-foot">
-          <button class="icon-btn sm" data-act="copy" title="Copy answer">${icon('copy', 14)}</button>
-          ${question ? `<button class="icon-btn sm" data-act="retry" title="Ask again">${icon('refresh', 14)}</button>` : ''}
-          <button class="icon-btn sm" data-act="trace" title="How this was answered">${icon('zap', 14)}</button>
-          <span class="muted small models">${esc((r.models || []).join(', '))}</span>
+          ${status ? `<span class="status-tag ${status[0]}" title="${status[3]}">${icon(status[1], 13)}${status[2]}</span>` : ''}
+          <span class="foot-acts">
+            <button class="icon-btn sm" data-act="copy" title="Copy answer">${icon('copy', 15)}</button>
+            ${question ? `<button class="icon-btn sm" data-act="retry" title="Ask again">${icon('refresh', 15)}</button>` : ''}
+            <button class="icon-btn sm" data-act="trace" title="How this was answered">${icon('info', 15)}</button>
+          </span>
         </div>
         <div class="trace hidden"></div>
       </div>`;
@@ -173,12 +165,10 @@ export class Chat {
     } else {
       // the interactive proofread view replaces the markdown table: keep only the headline
       const interactive = r.intent === 'proofread' && r.data?.issues?.length;
-      ans.innerHTML = md(interactive || r.data?.clarify ? r.answer.split(/\n\s*\n/)[0] : r.answer);
+      ans.innerHTML = md(r.stopped && !r.answer ? '_No text was written yet._' : interactive || r.data?.clarify ? r.answer.split(/\n\s*\n/)[0] : r.answer);
       linkTimes(ans, r.citations || []);
-      if (animate) {
-        [...ans.children].forEach((c, i) => { c.classList.add('reveal'); c.style.animationDelay = `${Math.min(i, 24) * 55}ms`; });
-      }
     }
+    if (r.corrected) n.querySelector('.extras').append(el('p', { class: 'corrected', html: `${icon('edit', 14)} Corrected while checking: ${r.corrected} statement${r.corrected === 1 ? '' : 's'} your documents don’t support ${r.corrected === 1 ? 'was' : 'were'} removed.` }));
     if (r.warnings?.length) {
       n.querySelector('.extras').append(el('div', { class: 'warning', html: `${icon('alert', 15)}<div>${r.warnings.map(esc).join('<br>')}</div>` }));
     }
@@ -186,25 +176,28 @@ export class Chat {
       n.querySelector('.extras').append(el('div', { class: 'choices' }, r.data.clarify.options.map((o) => el('button', { class: 'choice', dataset: { choice: o.question }, text: o.label }))));
     }
     if (r.intent === 'proofread' && r.data?.issues?.length) n.querySelector('.extras').append(this.proofView(r.data.issues));
-    this.renderSources(n.querySelector('.sources'), r.citations || []);
+    this.renderSources(n.querySelector('.sources'), r.intent === 'proofread' ? [] : r.citations || []); // every issue already links to its place
     return n;
   }
 
   renderSources(box, cites) {
     const usable = cites.filter((c) => c.doc_id && c.pages?.length);
     if (!usable.length) { box.remove(); return; }
-    box.innerHTML = `<div class="sources-label">${icon('book', 13)} Sources</div>`;
+    box.innerHTML = '';
     const row = el('div', { class: 'source-row' });
-    usable.slice(0, 24).forEach((c, i) => {
+    const few = 6;
+    usable.slice(0, 40).forEach((c, i) => {
       const timed = Number.isFinite(c.time);
       const pg = timed ? clock(c.time) : c.pages.length > 1 ? `pp. ${c.pages[0]}–${c.pages[c.pages.length - 1]}` : `p. ${c.pages[0]}`;
-      const chip = el('button', { class: 'source-chip', dataset: { cite: c.label }, style: { animationDelay: `${300 + i * 40}ms` } });
+      const chip = el('button', { class: 'source-chip', dataset: { cite: c.label }});
       const tag = /^(S|E)\d|^p\d|^img\d/.test(c.label || '') ? c.label : String(i + 1);
       chip.classList.toggle('timed', timed);
       if (timed) chip.title = `Play from ${clock(c.time)}`;
       chip.innerHTML = `<b>${timed ? icon('play', 10) : esc(tag)}</b><span>${esc(c.filename || '')}</span><em>${pg}</em>${Number.isFinite(c.confidence) ? `<i class="conf" title="How closely this source matches your question">${c.confidence}%</i>` : ''}`;
+      if (i >= few) chip.hidden = true;
       row.append(chip);
     });
+    if (usable.length > few) row.append(el('button', { class: 'chip add', text: `+${Math.min(usable.length, 40) - few} more`, onclick: (e) => { row.querySelectorAll('[hidden]').forEach((n) => { n.hidden = false; }); e.currentTarget.remove(); } }));
     box.append(row);
   }
 
@@ -225,107 +218,76 @@ export class Chat {
     const session = this.getSession();
     if (!session || this.busy) return;
     this.busy = true;
+    this.busyIn = session.id;
+    this.stopping = false;
     this.detached = false;
     this.container.querySelector('.empty-session')?.remove();
     this.container.append(this.userNode(body.question, null));
-    const pending = el('div', { class: 'msg ai pending enter' });
-    pending.innerHTML = `
-      <div class="avatar"><div class="orb spin"><span></span></div></div>
-      <div class="card"><div class="card-head"><span class="intent-badge ghost">${icon('sparkle', 13)}Thinking</span></div>
-      <ol class="steps"></ol><div class="typing"><i></i><i></i><i></i></div></div>`;
+    const pending = el('div', { class: 'msg ai pending' });
+    pending.innerHTML = '<div class="card"><div class="answer md live"></div><div class="working" role="status"><svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><path pathLength="100" d="M10 24l6-15 6 15"/><path pathLength="100" d="M12.5 18.5h7"/></svg><span></span></div></div>';
     this.container.append(pending);
     this.scrollBottom();
-    const steps = pending.querySelector('.steps');
-    let progressEl = null;
-    const addStep = (title, sub) => {
-      steps.querySelectorAll('li.active').forEach((li) => { li.classList.remove('active'); li.classList.add('done'); });
-      const li = el('li', { class: 'active' });
-      li.innerHTML = `<span class="dot"></span><div><b></b><small></small></div>`;
-      li.querySelector('b').textContent = title;
-      li.querySelector('small').textContent = sub || '';
-      steps.append(li);
-      progressEl = null;
-      if (!stream) this.scrollBottom();
-      return li;
-    };
+    const live = pending.querySelector('.live');
+    const say = (text, detail = '') => { pending.querySelector('.working span').textContent = text; pending.querySelector('.working').title = detail; };
+    say('Reading your question');
     this.onAsk?.();
     let result = null;
-    let stream = null; // holds blocks shown before the whole answer is finished
-    let shown = 0;
+    let blocks = false; // a translation, shown part by part
     const addPlan = (d) => {
-      stream = el('div', { class: 'answer md streaming' });
-      for (const b of d.blocks) {
-        stream.append(el('div', { class: 'stream-block waiting', dataset: { block: b.id } },
-          el('div', { class: 'wait-head' }, el('i'), el('b', { text: b.label }), el('span', { text: 'translating…' })),
-          el('div', { class: 'skeleton' })));
-      }
-      pending.querySelector('.typing').before(stream);
-      pending.querySelector('.typing').remove();
+      blocks = true;
+      live.replaceChildren(...d.blocks.map((b) => el('div', { class: 'stream-block waiting', dataset: { block: b.id } },
+        el('div', { class: 'wait-head' }, el('b', { text: b.label })), el('div', { class: 'skeleton' }))));
     };
     const addPartial = (d) => {
-      const block = stream?.querySelector(`[data-block="${d.id}"]`);
+      const block = live.querySelector(`[data-block="${d.id}"]`);
       if (!block) return;
       block.classList.remove('waiting');
-      block.classList.add('reveal');
       block.innerHTML = md(d.text);
-      // bring the first finished result into view, then leave the scroll alone while the user reads
-      if (shown++ === 0) requestAnimationFrame(() => block.scrollIntoView({ block: 'start', behavior: 'smooth' }));
     };
     try {
       await api.chatStream(session.id, body, (ev, d) => {
-        if (ev === 'step') addStep(...stepText(ev, d));
-        else if (ev === 'route') {
-          if (d.override) { addStep('Re-routed to document search', d.reason); return; }
-          const meta = INTENTS[d.intent] || INTENTS.contextual;
-          const badge = pending.querySelector('.intent-badge');
-          badge.classList.remove('ghost');
-          badge.innerHTML = `${icon(meta.icon, 13)}${meta.label}`;
-          pending.style.setProperty('--ic', meta.color);
-          const pages = d.pages?.length ? ` · pages ${d.pages.slice(0, 8).join(', ')}` : '';
-          addStep(`Routed to ${meta.label} agent`, `${d.routed_by === 'llm' ? 'LLM router' : d.routed_by === 'client' ? 'chosen mode' : 'rule router'}${pages}`);
-        } else if (ev === 'progress') {
-          const li = steps.querySelector('li.active');
-          if (!li) return;
-          if (!progressEl) { progressEl = el('div', { class: 'progress' }, el('span')); li.querySelector('div').append(progressEl); }
-          progressEl.firstChild.style.width = `${Math.round((d.done / d.total) * 100)}%`;
-          li.querySelector('small').textContent = `${d.doc ? `${d.doc} · ` : ''}${d.done} / ${d.total}`;
-        } else if (ev === 'plan') addPlan(d);
+        if (this.stopping && ev !== 'final' && ev !== 'error') return;
+        const follow = this.nearBottom();
+        if (ev === 'step') {
+          const [title, detail] = stepText(ev, d);
+          // unchecked text is on screen from here until the check is done, so say so
+          say(live.textContent && !blocks ? { verifying: 'Checking against your documents…', correcting: 'Correcting…', locating: 'Checking the exact moment…' }[d.step] || title : title, detail);
+        } else if (ev === 'progress') say(`${d.doc ? `Reading ${d.doc}` : 'Working'} · ${d.done} of ${d.total}`);
+        else if (ev === 'plan') addPlan(d);
         else if (ev === 'partial') addPartial(d);
-        else if (ev === 'final') result = d;
+        else if (ev === 'draft') {
+          if (d.text) say('Checking…', 'This text has not been checked against your documents yet');
+          live.innerHTML = d.text ? md(d.text) : '';
+        } else if (ev === 'final') result = d;
         else if (ev === 'error') throw new Error(d.detail || 'Server error');
+        if (follow) this.scrollBottom(false);
       });
       if (!result) throw new Error('The connection closed before an answer arrived.');
-      steps.querySelectorAll('li.active').forEach((li) => { li.classList.remove('active'); li.classList.add('done'); });
       this.detached = !pending.isConnected; // the user opened another session meanwhile
-      const node = this.answerNode(normalize(result), { question: body.question, animate: !stream });
+      const node = this.answerNode(normalize(result), { question: body.question });
       node._body = body;
-      if (stream) {
-        // swap in the finished card without moving the text the user is reading
-        const before = stream.getBoundingClientRect().top;
-        pending.replaceWith(node);
-        const shift = node.querySelector('.answer').getBoundingClientRect().top - before;
-        this.scroller.scrollTo({ top: this.scroller.scrollTop + shift, behavior: 'instant' });
-      } else {
-        pending.classList.add('resolving');
-        await new Promise((r) => setTimeout(r, 180));
-        pending.replaceWith(node);
-        this.scrollBottom();
-      }
+      const follow = this.nearBottom();
+      pending.replaceWith(node); // same place and same text, so nothing jumps
+      if (follow) this.scrollBottom();
       this.onSent?.(result);
       // the answer is in a recording: go to that moment and play it
       const first = (result.answer || '').match(/\[(S\d+)\]/)?.[1];
-      const source = result.citations?.find((c) => c.label === first) || (first ? null : result.citations?.[0]);
+      let source = result.citations?.find((c) => c.label === first) || (first ? null : result.citations?.[0]);
+      // "does it mention X?" is answered by the first time it comes up
+      if (source && /^\s*(is|are|was|were|do|does|did|has|have)\b/i.test(body.question)) {
+        source = result.citations.filter((c) => c.time_checked && c.doc_id === source.doc_id).sort((a, b) => a.time - b.time)[0] || source;
+      }
       if (!this.detached && source?.time_checked && Number.isFinite(source.time)) this.openCitation(source, body.question);
     } catch (e) {
-      const err = el('div', { class: 'msg ai error enter' });
-      err.innerHTML = `<div class="avatar"><div class="orb err"><span></span></div></div>
-        <div class="card"><div class="warning">${icon('alert', 15)}<div><b>Couldn't get an answer.</b><br>${esc(e.message)}</div></div>
-        <div class="card-foot"><button class="btn ghost sm" data-act="retry">${icon('refresh', 14)} Try again</button></div></div>`;
+      const note = this.stopping ? 'Stopped.' : e.message;
+      const err = el('div', { class: 'msg ai error' });
+      err.innerHTML = `<div class="card"><div class="warning">${icon(this.stopping ? 'ban' : 'alert', 15)}<div>${this.stopping ? esc(note) : `<b>Couldn't get an answer.</b><br>${esc(note)}`}</div></div>
+        <div><button class="btn ghost sm" data-act="retry">${icon('refresh', 14)} Try again</button></div></div>`;
       err._question = body.question;
       err._body = body;
-      if (stream) { // keep the pages that already arrived
-        stream.querySelectorAll('.waiting').forEach((b) => b.remove());
-        pending.querySelector('.orb').classList.remove('spin');
+      if (blocks && live.querySelector('.stream-block:not(.waiting)')) { // keep the parts that already arrived
+        live.querySelectorAll('.waiting').forEach((b) => b.remove());
+        pending.querySelector('.working').remove();
         pending.classList.remove('pending');
         pending.after(err);
       } else pending.replaceWith(err);
@@ -335,6 +297,17 @@ export class Chat {
       this.onSent?.(null);
     }
   }
+
+  /** Stop the answer being written. The server keeps the text so far, marked as unchecked. */
+  async stop() {
+    if (!this.busy || this.stopping) return;
+    this.stopping = true;
+    const w = this.container.querySelector('.pending .working span');
+    if (w) w.textContent = 'Stopping…';
+    try { await api.stopChat(this.busyIn); } catch (e) { this.stopping = false; toast(e.message, 'err'); }
+  }
+
+  nearBottom() { const s = this.scroller; return s.scrollHeight - s.scrollTop - s.clientHeight < 120; }
 
   scrollBottom(smooth = true) {
     requestAnimationFrame(() => this.scroller.scrollTo({ top: this.scroller.scrollHeight, behavior: smooth ? 'smooth' : 'auto' }));
@@ -382,6 +355,7 @@ export class Chat {
         ['Language', route.target_language],
         ['Reason', route.reason],
         ['Models', (r.models || []).join(', ')],
+        ['Time', r.elapsed ? `${r.elapsed} s` : ''],
         ['Stored in memory', r.stored === false ? 'no' : 'yes'],
       ].filter(([, v]) => v);
       tr.innerHTML = `<div class="kv">${rows.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div>`;

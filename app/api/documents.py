@@ -176,7 +176,9 @@ async def play(doc_id: str, request: Request):
 async def transcript(doc_id: str):
     d = await _get_recording(doc_id)
     pages = await col(C.PAGES).find({"doc_id": doc_id}, {"blocks": 1}).sort("page_number", 1).to_list(None)
-    return {"duration": d["duration"], "segments": [{k: b[k] for k in ("start", "end", "text")} for p in pages for b in p["blocks"]]}
+    shown = await col(C.IMAGES).find({"doc_id": doc_id, "kind": "frame", "useful": True}).sort("time", 1).to_list(None)
+    return {"duration": d["duration"], "screen_text": (d.get("screen_text") or {}).get("lines") or [], "visuals": [{"image_id": f["_id"], "start": f["time"], "end": f["time_end"], "description": f["description"],
+                                                    "text": f["text"]} for f in shown], "segments": [{k: b[k] for k in ("start", "end", "text")} for p in pages for b in p["blocks"]]}
 
 
 @router.get("/{doc_id}/pages", summary="Page-wise extracted text (paginated)")

@@ -1,7 +1,7 @@
 // ASK AI frontend — shell: routing, data loading, projects, sessions, uploads, composer.
 import { api } from './api.js';
 import { Chat } from './chat.js';
-import { initCardEffects, initCitationPreview, initScrub } from './effects.js';
+import { initCitationPreview, initScrub } from './effects.js';
 import { pages, syncList } from './pages.js';
 import { Palette } from './palette.js';
 import { confirmDialog, debounce, docIcon, docLength, el, esc, icon, modal, timeAgo, toast } from './ui.js';
@@ -24,11 +24,11 @@ let pickTarget = null;
 let pendingAsk = null; // question typed outside a session, sent once its session opens
 
 const MODES = [
-  ['auto', 'Auto', 'sparkle', 'Router picks the best agent'],
+  ['auto', 'Auto', 'sparkle', 'Picks the best way to answer'],
   ['summary', 'Summarize', 'layers', 'Whole document or a page range'],
   ['translation', 'Translate', 'globe', 'Page-wise translation'],
-  ['image_qa', 'Images', 'image', 'Ask the vision model'],
-  ['proofread', 'Proofread', 'type', 'Spelling & grammar'],
+  ['image_qa', 'Images', 'image', 'Ask about pictures and charts'],
+  ['proofread', 'Proofread', 'type', 'Spelling and grammar'],
 ];
 const PLACEHOLDER = {
   auto: 'Ask anything about your documents…',
@@ -66,7 +66,6 @@ const chat = new Chat({
 });
 const refreshSoon = debounce(() => { loadSessions(); loadProjects(); }, 400);
 const palette = new Palette({ source: paletteItems, onAsk: (q) => quickAsk(q, 'global') });
-initCardEffects(document.body);
 const scrubbedPage = initScrub($('#page'), (id) => state.docMap.get(id));
 initCitationPreview($('#messages'));
 chat.onSuggestion = (q) => ask(q);
@@ -74,7 +73,7 @@ chat.onChoice = (q) => { setMode('auto'); ask(q, { clarify: false }); };
 chat.onAttach = () => attachDocsFlow();
 chat.onRetry = (body) => chat.send(body);
 
-applyTheme(localStorage.getItem('askai.theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
+applyTheme(localStorage.getItem('askai.theme') || 'dark');
 buildComposer();
 bindShell();
 init();
@@ -85,6 +84,7 @@ async function init() {
   await Promise.all([loadDocs(), loadSessions(), loadProjects()]);
   window.addEventListener('hashchange', navigate);
   await navigate();
+  window.dispatchEvent(new Event('askai:ready')); // the opening animation may hand over
 }
 
 // ── routing ───────────────────────────────────────────────────
@@ -232,16 +232,14 @@ function renderSessions() {
     empty: `${icon('msg', 24)}<p>${f ? 'No matches.' : 'No sessions yet.'}</p>`,
     build: (s) => {
       const li = el('li', { class: 'session', dataset: { session: s.id } });
-      li.innerHTML = `<div class="s-ic">${icon('msg', 15)}</div><div class="s-main"><div class="s-name"></div><div class="s-meta"></div></div><button class="icon-btn sm danger" data-sact="delete" title="Delete session">${icon('trash', 14)}</button>`;
+      li.innerHTML = `<div class="s-main"><div class="s-name"></div></div><button class="icon-btn sm danger" data-sact="delete" title="Delete session">${icon('trash', 14)}</button>`;
       return li;
     },
     patch: (li, s) => {
       li.classList.toggle('active', s.id === state.sessionId);
-      const p = s.project_id ? ctx.project(s.project_id) : null;
-      const meta = [p?.name, `${s.doc_ids.length} doc${s.doc_ids.length === 1 ? '' : 's'}`, timeAgo(s.updated_at)].filter(Boolean).join(' · ');
-      const [n, m] = [$('.s-name', li), $('.s-meta', li)];
+      const n = $('.s-name', li);
       if (n.textContent !== s.name) n.textContent = s.name;
-      if (m.textContent !== meta) m.textContent = meta;
+      li.title = [s.project_id ? ctx.project(s.project_id)?.name : null, `${s.doc_ids.length} doc${s.doc_ids.length === 1 ? '' : 's'}`, timeAgo(s.updated_at)].filter(Boolean).join(' · ');
     },
   });
 }
@@ -564,16 +562,19 @@ function closeMenus() { document.querySelectorAll('.menu').forEach((m) => m.remo
 
 // ── composer ──────────────────────────────────────────────────
 function buildComposer() {
-  $('#modes').innerHTML = MODES.map(([k, l, ic, tip]) => `<button class="mode" data-mode="${k}" title="${tip}">${icon(ic, 13)}<span>${l}</span></button>`).join('');
+  $('#modes').innerHTML = MODES.map(([k, l, ic, tip]) => `<button class="mode" data-mode="${k}" title="${tip}">${icon(ic, 14)}<span>${l}</span></button>`).join('');
+  $('#modes').addEventListener('click', (e) => {
+    const m = e.target.closest('[data-mode]')?.dataset.mode;
+    if (!m) return;
+    setMode(m === state.mode ? 'auto' : m);
+    $('#input').focus();
+  });
   const input = $('#input');
   input.addEventListener('input', autoGrow);
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } });
-  $('#sendBtn').addEventListener('click', submit);
-  $('#modes').addEventListener('click', (e) => {
-    const m = e.target.closest('[data-mode]');
-    if (m) setMode(m.dataset.mode === state.mode ? 'auto' : m.dataset.mode);
-  });
+  $('#sendBtn').addEventListener('click', () => (chat.busy ? chat.stop() : submit()));
   setMode('auto');
+  setBusy(false);
 }
 
 function autoGrow() {
@@ -585,7 +586,7 @@ function autoGrow() {
 
 function setMode(m) {
   state.mode = m;
-  document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === m));
+  document.querySelectorAll('[data-mode]').forEach((b) => { b.classList.toggle('active', b.dataset.mode === m); b.setAttribute('aria-pressed', b.dataset.mode === m); });
   $('#input').placeholder = PLACEHOLDER[m];
   updateComposerExtras();
 }
@@ -596,7 +597,7 @@ function updateComposerExtras() {
   if (state.mode === 'translation') {
     const langs = ['Hindi', 'English', 'Spanish', 'French', 'German', 'Arabic', 'Chinese', 'Japanese', 'Bengali', 'Tamil', 'Marathi', 'Portuguese', 'Russian'];
     const cur = localStorage.getItem('askai.lang') || 'Hindi';
-    html = `<label class="extra">${icon('globe', 13)}<span>into</span><select id="langSel">${langs.map((l) => `<option ${l === cur ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+    html = `<label class="extra">into <select id="langSel" class="quiet">${langs.map((l) => `<option ${l === cur ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
   }
   if (box._html === html) return; // keep the user's selection
   box._html = html;
@@ -606,8 +607,11 @@ function updateComposerExtras() {
 }
 
 function setBusy(b) {
-  document.body.classList.toggle('busy', b);
-  $('#sendBtn').disabled = b;
+  const btn = $('#sendBtn');
+  btn.classList.toggle('stop', b);
+  btn.title = b ? 'Stop' : 'Send (Enter)';
+  btn.setAttribute('aria-label', b ? 'Stop the answer' : 'Send');
+  btn.innerHTML = icon(b ? 'stop' : 'up', 18);
 }
 
 function submit() {
@@ -635,6 +639,7 @@ function applyTheme(t) {
 }
 
 function bindShell() {
+  $('#logoBtn').onclick = () => window.playIntro?.();
   $('#themeBtn').onclick = () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
   $('#paletteBtn').onclick = () => palette.open();
   $('#newSessionBtn').onclick = () => createSessionFlow(state.route.name === 'project' ? state.route.id : state.session?.project_id || null);

@@ -55,6 +55,10 @@ async def upsert_points(points: list[qm.PointStruct]) -> None:
     await get_qdrant().upsert(collection_name=settings.QDRANT_COLLECTION, points=points, wait=True)
 
 
+async def delete_points(ids: list[str]) -> None:
+    await get_qdrant().delete(collection_name=settings.QDRANT_COLLECTION, points_selector=qm.PointIdsList(points=ids), wait=True)
+
+
 async def delete_doc(doc_id: str) -> None:
     await get_qdrant().delete(
         collection_name=settings.QDRANT_COLLECTION,

@@ -9,7 +9,7 @@ import re
 from app.agents.base import (LLM_DOWN_MESSAGE, NOT_FOUND, NOT_FOUND_MESSAGE, AgentContext, AgentResult)
 from app.agents.common import citations_from_sources, history_text, load_pages, page_citations, resolve_pages
 from app.config import settings
-from app.services import llm, media, retrieval
+from app.services import llm, media, retrieval, visuals
 from app.services.confidence import annotate_sources
 from app.services.media import clock, timed_text
 from app.services.retrieval import Source
@@ -21,7 +21,7 @@ ANSWER_SYSTEM = f"""You are ASK AI, a meticulous document analyst. You answer st
 
 Rules (follow all of them):
 1. Use ONLY information stated in the SOURCES. Never use outside knowledge, never guess, never invent numbers, names, dates or quotes.
-2. Cite every factual sentence with the source label(s) in square brackets, e.g. "Revenue grew 12% [S2]." Only cite labels that exist.
+2. Cite every factual sentence with the source label(s) in square brackets, e.g. "Revenue grew 12% [S2]." Only cite labels that exist, and only in brackets: the reader does not know what "S2" is, so never write it as a word in a sentence.
 3. If the SOURCES do not contain the answer, reply with exactly: {NOT_FOUND}
 4. If the SOURCES only partially answer, answer the supported part and state clearly what is not covered.
 5. Reproduce figures, units and names exactly as written. Prefer short direct quotes for key facts.
@@ -42,7 +42,7 @@ ASSUME_RULE = """
 7. If the QUESTION could mean several things, answer for the most likely one and begin by saying which one you assumed."""
 
 RECORDING_RULE = """
-8. SOURCES marked "recording" are transcripts. Marks like [2:15] are times: use them only when asked when something is said, and never as a citation."""
+8. SOURCES marked "recording" are transcripts. Marks like [2:15] are times: use them only when asked when something is said or shown, and never as a citation. Lines that start with "(on screen)" describe what the video shows, and "(text on screen)" lists words read from signs, slides and lists in the picture, separated by ";": call both "shown", never "said". They were read by a machine, so a letter may be wrong; when the user spells a name slightly differently, treat it as the same. When asked for all names, list every one that fits, each once, without leaving any out. Write such a long list compactly: names separated by commas, in one paragraph per source, with the source label once at the end of the paragraph. No table and no bullet per name. Skip headings, slogans and readings that are clearly broken pieces of a name."""
 
 VERIFY_SYSTEM = """You are a strict fact verifier. Given SOURCES and an ANSWER, check every factual claim in the ANSWER against the SOURCES.
 Reply JSON: {"verdict": "supported"|"partially_supported"|"unsupported", "unsupported_claims": [str]}
@@ -50,14 +50,14 @@ A claim is unsupported if it is not stated in or directly implied by the SOURCES
 
 
 async def _answer(question: str, context: str, history: str, extra: str = "", language: str | None = None,
-                  rule: str = "") -> llm.LLMResult:
+                  rule: str = "", on_draft: llm.OnDraft | None = None, effort: str | None = None) -> llm.LLMResult:
     lang = f"\nRespond in {language}." if language else ""
     user = (
         (f"CONVERSATION CONTEXT (for resolving references only, not a source of facts):\n{history}\n\n" if history else "")
         + f"SOURCES:\n{context}\n\nQUESTION: {question}{lang}{extra}"
     )
     return await llm.chat([{"role": "system", "content": ANSWER_SYSTEM + rule}, {"role": "user", "content": user}],
-                          tier="main", max_tokens=1500, temperature=0.1)
+                          tier="main", max_tokens=2400, temperature=0.1, on_draft=on_draft, reasoning_effort=effort)
 
 
 async def _verify(context: str, answer: str) -> dict | None:
@@ -96,6 +96,48 @@ def _parse_clarify(text: str, question: str, context: str) -> dict | None:
             "options": [*options, {"label": "Show all", "question": f"{question} Answer separately for each of these: {names}"}]}
 
 
+async def _continue(ctx: AgentContext, question: str, context: str, answer: str, rule: str, models: list[str]) -> tuple[str, bool]:
+    """A list that reached the length limit goes on with the sources it has not used yet. Returns it, and whether it is complete."""
+    blocks = {m[1]: b for b in context.split("\n\n---\n\n") if (m := re.match(r"\[(S\d+)\]", b))}
+    order = list(blocks)
+    for _ in range(5):
+        ends = [m for m in re.finditer(r"\[(S\d+)\]", answer) if m[1] in blocks]
+        if not ends:
+            return answer, False
+        done = max(order.index(m[1]) for m in ends)
+        answer = answer[: ends[-1].end()]  # what follows was cut off, so it is written again
+        rest = order[done + 1 :]
+        if not rest:
+            return answer, True
+        head = answer
+        await ctx.emit("step", {"step": "answering", "sources": len(rest)})
+
+        async def show(text: str, head: str = head) -> None:
+            await ctx.show_draft(f"{head}\n\n{text}" if text else head)
+
+        try:
+            res = await _answer(question, "\n\n---\n\n".join(blocks[x] for x in rest), "", language=ctx.route.target_language, on_draft=show, effort="low",
+                                rule=rule + "\nThis continues an answer that is already under way: give only what these SOURCES add, in the same form, without a heading or an introduction.")
+        except llm.LLMUnavailable:
+            return answer, False
+        models.append(res.model)
+        if NOT_FOUND not in res.text:
+            answer = f"{head}\n\n{res.text.strip()}"
+        if not res.cut:
+            return answer, True
+    return answer, False
+
+
+def _all_in_sources(answer: str, context: str) -> bool:
+    """For long lists: every item is literally in the sources. Exact, instant, and better at this than a model."""
+    key = lambda t: "".join(c for c in t.lower() if c.isalnum())  # noqa: E731
+    known = key(context)
+    text = re.sub(r"\[S\d+\]|[*_`#]", " ", answer)
+    items = [i for i in (key(x) for x in re.split(r"[,;|•\n]|\s-\s", text)) if 3 <= len(i) <= 60]
+    missing = [i for i in items if i not in known]
+    return len(items) >= 25 and len(missing) <= max(3, len(items) // 20)  # the rest are headings and joining words
+
+
 def _may_clarify(ctx: AgentContext) -> bool:
     """Ask at most once: not when the user is already answering such a question."""
     last = next((m for m in reversed(ctx.history) if m["role"] == "assistant"), None)
@@ -111,17 +153,23 @@ async def grounded_answer(ctx: AgentContext, question: str, context: str, clarif
         question_rule = CLARIFY_RULE if clarify else ASSUME_RULE
     hist = history_text(ctx, max_tokens=800)
     spoken = RECORDING_RULE if any(d.get("page_times") for d in ctx.target_docs) else ""
-    res = await _answer(question, context, hist, language=ctx.route.target_language, rule=question_rule + spoken)
+    res = await _answer(question, context, hist, language=ctx.route.target_language, rule=question_rule + spoken, on_draft=ctx.show_draft)
     if '"clarify"' in res.text:
         ask = _parse_clarify(res.text, question, context) if clarify else None
         if ask:
             return ask, None, [res.model], []
-        res = await _answer(question, context, hist, language=ctx.route.target_language, rule=ASSUME_RULE + spoken)
+        res = await _answer(question, context, hist, language=ctx.route.target_language, rule=ASSUME_RULE + spoken, on_draft=ctx.show_draft)
     models, warnings = [res.model], []
     answer = res.text.strip()
     if answer.strip().strip(".") == NOT_FOUND or answer.startswith(NOT_FOUND):
         return NOT_FOUND, True, models, warnings
     grounded: bool | None = None
+    if res.cut:
+        answer, complete = await _continue(ctx, question, context, answer, spoken, models)
+    if res.cut and not complete:
+        warnings.append("This answer reached its length limit, so it is not complete. Ask for a smaller part, for example “names shown between 0:30 and 0:58”.")
+    if _all_in_sources(answer, context):
+        return answer, True, models, warnings
     if settings.VERIFY_ANSWERS:
         await ctx.emit("step", {"step": "verifying"})
         v = await _verify(context, answer)
@@ -132,12 +180,13 @@ async def grounded_answer(ctx: AgentContext, question: str, context: str, clarif
                 await ctx.emit("step", {"step": "correcting", "unsupported": bad})
                 try:
                     fix = await _answer(
-                        question, context, hist, language=ctx.route.target_language, rule=spoken,
+                        question, context, hist, language=ctx.route.target_language, rule=spoken, on_draft=ctx.show_draft,
                         extra=("\n\nA previous draft contained these claims that are NOT supported by the sources: "
                                + "; ".join(bad[:8]) + ". Write the answer again without them."),
                     )
                     models.append(fix.model)
                     answer = fix.text.strip()
+                    ctx.corrected = len(bad)
                     v2 = await _verify(context, answer)
                     grounded = v2 is None or v2.get("verdict") == "supported"
                     if v2 and not grounded:
@@ -176,6 +225,8 @@ async def contextual(ctx: AgentContext) -> AgentResult:
         pages = sorted({p for d in ctx.target_docs for p in resolve_pages(r.pages, d.get("page_count", 0))}) or None
     hits = await retrieval.search(queries, doc_ids, pages=pages)
     best = max((h.dense for h in hits), default=0.0)
+    if not pages and (whole := await retrieval.everything(doc_ids, settings.CONTEXT_TOKEN_BUDGET - 300)):
+        hits, best = whole, max(best, settings.RELEVANCE_THRESHOLD)  # short material: the model sees all of it and decides itself
     await ctx.emit("step", {"step": "retrieved", "hits": len(hits), "best_score": round(best, 3)})
 
     if not hits or best < settings.RELEVANCE_THRESHOLD * 0.75:
@@ -199,8 +250,11 @@ async def contextual(ctx: AgentContext) -> AgentResult:
         r.intent = "clarify"
         return AgentResult(answer=f"{answer['question']}\n\n" + "\n".join(f"- {o['label']}" for o in answer["options"]),
                            models=models, data={"clarify": answer})
+    # "not there" is only true when everything has been looked at
+    if answer == NOT_FOUND or re.match(r"\W*(no\b|there (is|are) no|the (video|sources?|provided)[^.]{0,60}\b(not|no)\b)", answer, re.I):
+        heard += [u for d in ctx.target_docs if (u := visuals.unfinished(d))]
     if answer == NOT_FOUND:
-        return AgentResult(answer=NOT_FOUND_MESSAGE, grounded=True, models=models,
+        return AgentResult(answer=NOT_FOUND_MESSAGE, grounded=True, models=models, warnings=heard,
                            data={"out_of_context": True, "best_score": round(best, 3)})
     if any(s.segments for s in sources):
         await ctx.emit("step", {"step": "locating"})

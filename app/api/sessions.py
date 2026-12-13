@@ -13,6 +13,7 @@ from app.utils.text import new_id, now
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 _tasks: set[asyncio.Task] = set()
+_answering: dict[str, asyncio.Task] = {}  # session → the answer being written
 
 
 async def _get_session(session_id: str) -> dict:
@@ -128,6 +129,14 @@ async def chat(session_id: str, body: ChatRequest):
     return await orchestrator.handle(s, body.question.strip(), body.model_dump(exclude_none=True))
 
 
+@router.post("/{session_id}/chat/stop", summary="Stop the answer being written; its text so far is kept, marked as unchecked")
+async def stop_chat(session_id: str):
+    task = _answering.get(session_id)
+    if task:
+        task.cancel()
+    return {"stopped": bool(task)}
+
+
 @router.post("/{session_id}/chat/stream", summary="Ask a question; Server-Sent Events with agent steps, progress and the final answer")
 async def chat_stream(session_id: str, body: ChatRequest):
     s = await _get_session(session_id)
@@ -140,6 +149,8 @@ async def chat_stream(session_id: str, body: ChatRequest):
         try:
             result = await orchestrator.handle(s, body.question.strip(), body.model_dump(exclude_none=True), emit)
             await queue.put(("final", result))
+        except asyncio.CancelledError:  # stopped before anything was started
+            await queue.put(("error", {"detail": "Stopped"}))
         except Exception as e:  # noqa: BLE001
             await queue.put(("error", {"detail": str(e)}))
         finally:
@@ -147,7 +158,14 @@ async def chat_stream(session_id: str, body: ChatRequest):
 
     # the task keeps running even if the client disconnects, so memory stays consistent
     _tasks.add(task := asyncio.create_task(run()))
-    task.add_done_callback(_tasks.discard)
+    _answering[session_id] = task
+
+    def finished(t: asyncio.Task) -> None:
+        _tasks.discard(t)
+        if _answering.get(session_id) is t:
+            del _answering[session_id]
+
+    task.add_done_callback(finished)
 
     async def events():
         while True:

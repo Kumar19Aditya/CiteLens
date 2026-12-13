@@ -141,29 +141,21 @@ const emptyMsg = (ic, t) => `${icon(ic, 26)}<p>${t}</p>`;
 // ── pages: each returns {html, update(root)} ──────────────────
 export const pages = {
   home(ctx) {
-    const h = new Date().getHours();
-    const hello = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
-    const panel = (title, ic, list, more) => `<section class="panel"><header><span>${icon(ic, 16)}</span><h2>${title}</h2>${more ? `<a href="${more}">View all</a>` : ''}</header>${list}</section>`;
+    const panel = (title, list, more) => `<section class="panel"><header><h2>${title}</h2><a href="${more}">View all</a></header>${list}</section>`;
     return {
       title: 'Home',
       html: `
+        <div class="horizon" aria-hidden="true"></div>
         <div class="home-top">
-          <h1>${hello}</h1><p>Ask a question and get an answer from your documents, with the exact page it came from.</p>
+          <h1>Ask your documents <em>anything</em></h1><p>Every answer shows the page, or the second, it came from.</p>
           <form class="askbar" data-askbar>
-            <div class="ask-row">${icon('sparkle', 19)}<input name="q" maxlength="2000" autocomplete="off" aria-label="Ask your documents"><button class="ask-send" title="Ask">${icon('send', 17)}</button></div>
-            <label class="ask-scope">${icon('book', 13)} Ask in <select name="scope" aria-label="Where to look"></select></label>
+            <input name="q" maxlength="2000" autocomplete="off" aria-label="Ask your documents">
+            <div class="ask-row"><label class="ask-scope">Ask in <select name="scope" class="quiet" aria-label="Where to look"></select></label><span class="spacer"></span><button class="send ready" title="Ask">${icon('up', 18)}</button></div>
           </form>
+          <div class="quick"><button class="btn ghost" data-go="upload">${icon('upload', 15)} Upload files</button><button class="btn ghost" data-go="new-project">${icon('layers', 15)} New project</button></div>
         </div>
-        <div class="quick">
-          <button data-go="upload"><span>${icon('upload', 18)}</span><b>Upload documents</b><em data-stat="docs"></em></button>
-          <button data-go="new-project"><span>${icon('layers', 18)}</span><b>New project</b><em data-stat="projects"></em></button>
-          <button data-go="new-session"><span>${icon('msg', 18)}</span><b>New session</b><em data-stat="sessions"></em></button>
-        </div>
-        <div class="home-cols">
-          ${panel('Recent sessions', 'history', '<div class="rows" data-list="sessions"></div>')}
-          ${panel('Projects', 'layers', '<div class="rows" data-list="projects"></div>', '#/projects')}
-        </div>
-        ${panel('Recent documents', 'book', '<div class="dcards four" data-list="docs"></div>', '#/documents')}`,
+        <div data-sec="docs">${panel('Recent documents', '<div class="dcards four" data-list="docs"></div>', '#/documents')}</div>
+        <div data-sec="projects">${panel('Projects', '<div class="rows" data-list="projects"></div>', '#/projects')}</div>`,
       update(root) {
         const s = ctx.state;
         const ready = s.docs.filter((d) => d.status === 'ready');
@@ -177,11 +169,7 @@ export const pages = {
         if (sel._html !== html) { setHTML(sel, html); if ([...sel.options].some((o) => o.value === cur)) sel.value = cur; }
         root.querySelector('.ask-scope').hidden = !ready.length;
         ctx.typeHint(root.querySelector('[name=q]'), ready.map((d) => d.profile?.title || d.filename.replace(/\.[^.]+$/, '')));
-        const pagesN = ready.filter((d) => !isRecording(d)).reduce((a, d) => a + (d.page_count || 0), 0);
-        setText(root.querySelector('[data-stat=docs]'), `${plural(s.docs.length, 'document')}, ${plural(pagesN, 'page')}`);
-        setText(root.querySelector('[data-stat=projects]'), plural(s.projects.length, 'project'));
-        setText(root.querySelector('[data-stat=sessions]'), plural(s.sessions.length, 'session'));
-        sessionCards(root.querySelector('[data-list=sessions]'), s.sessions.slice(0, 5), ctx, emptyMsg('msg', 'Your conversations will appear here.'));
+        root.querySelector('[data-sec=projects]').hidden = !s.projects.length;
         projectRows(root.querySelector('[data-list=projects]'), s.projects.slice(0, 5), emptyMsg('layers', 'Group sessions and documents into a project.'));
         docCards(root.querySelector('[data-list=docs]'), s.docs.slice(0, 4), ctx, emptyMsg('book', 'Drop a file anywhere to upload it.'));
       },

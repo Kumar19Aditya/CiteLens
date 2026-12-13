@@ -72,6 +72,16 @@ async def _search_one(query: str, doc_ids: list[str], pages: list[int] | None) -
     return dense_res.points, dense_res.points
 
 
+async def everything(doc_ids: list[str], budget: int) -> list[Hit] | None:
+    """All passages, if they fit into one answer: then nothing can be missed, e.g. in "list all names"."""
+    q = {"doc_id": {"$in": doc_ids}}
+    cur = await col(C.CHUNKS).aggregate([{"$match": q}, {"$group": {"_id": None, "t": {"$sum": "$token_count"}, "n": {"$sum": 1}}}])
+    size = next(iter(await cur.to_list(1)), None)
+    if not size or size["t"] > budget:
+        return None
+    return [Hit(c["_id"], 1.0, 1.0, c) async for c in col(C.CHUNKS).find(q).sort([("doc_id", 1), ("chunk_index", 1)])]
+
+
 async def search(queries: list[str], doc_ids: list[str], top_k: int | None = None,
                  pages: list[int] | None = None) -> list[Hit]:
     top_k = top_k or settings.RETRIEVAL_TOP_K
@@ -226,7 +236,8 @@ def cite_moments(sources: list[Source], answer: str) -> str:
 
 
 MOMENT_SYSTEM = """You check where in a recording an ANSWER comes from. Each SOURCE is a list of numbered transcript lines.
-For every source, find the line where the speaker STARTS saying what supports the answer:
+Lines that start with "(on screen)" describe what is shown then; they count just like spoken lines.
+For every source, find the line where what supports the answer STARTS being said or shown:
 - If the question asks whether or when something is mentioned, that is the first line that mentions it.
 - Otherwise it is the first line of the sentence that states the answer. Not an introduction, and not a line about something related.
 - The transcript is automatic: names may be split or misspelled ("deep mind" is DeepMind).
@@ -292,8 +303,9 @@ async def pinpoint(sources: list[Source], question: str, answer: str) -> tuple[l
         if not any(f"[{s.label}]" in answer for s in good):
             answer = f"{answer.rstrip()} [{good[0].label}]"
         sources = [s for s in sources if s not in wrong]
-    for s in [s for s in cited[:3] if s not in good and s in sources and len(s.segments) > 1]:
-        await _closest_moment(s, question, answer)  # best guess; it is shown, but not played by itself
+    else:  # nothing confirmed: show a best guess, which is not played by itself
+        for s in [s for s in cited[:2] if len(s.segments) > 1]:
+            await _closest_moment(s, question, answer)
     return sources, answer
 
 

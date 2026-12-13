@@ -87,6 +87,8 @@ export const api = {
   messages: (id) => req('GET', `/sessions/${id}/messages?limit=1000`),
   clearMessages: (id) => req('DELETE', `/sessions/${id}/messages`),
 
+  stopChat: (id) => req('POST', `/sessions/${id}/chat/stop`),
+
   /** POST a question and stream agent events. onEvent(name, data) for step/route/progress/final/error. */
   async chatStream(sessionId, body, onEvent, signal) {
     let r;

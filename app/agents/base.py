@@ -53,6 +53,12 @@ class AgentContext:
     memory_summary: str | None
     options: dict
     emit: Emit = _noop
+    draft: str = ""           # text shown to the user so far, not checked yet
+    corrected: int = 0        # unsupported statements taken out after checking
+
+    async def show_draft(self, text: str) -> None:
+        self.draft = text
+        await self.emit("draft", {"text": text})
 
     def doc(self, doc_id: str) -> dict | None:
         return next((d for d in self.docs if d["_id"] == doc_id), None)

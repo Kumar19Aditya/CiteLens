@@ -34,7 +34,7 @@ async def chat_history(ctx: AgentContext) -> AgentResult:
             [{"role": "system", "content": "Answer the user's question about THIS conversation using only the transcript. "
                                            "If the transcript doesn't contain it, say so. Be concise."},
              {"role": "user", "content": f"TRANSCRIPT:\n{truncate_tokens(chr(10).join(transcript), 3500)}\n\nQUESTION: {ctx.question}"}],
-            tier="fast", max_tokens=800,
+            tier="fast", max_tokens=800, on_draft=ctx.show_draft,
         )
         return AgentResult(answer=res.text, models=[res.model], grounded=True)
     except llm.LLMUnavailable:

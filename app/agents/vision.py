@@ -10,7 +10,8 @@ from app.agents.base import LLM_DOWN_MESSAGE, AgentContext, AgentResult
 from app.agents.common import resolve_pages
 from app.db.mongo import C, col
 from app.db.storage import get_bytes
-from app.services import llm, retrieval
+from app.services import llm, retrieval, visuals
+from app.services.media import clock, page_at, timed_text
 from app.utils.text import truncate_tokens
 
 log = logging.getLogger(__name__)
@@ -45,8 +46,61 @@ async def _find_pages_by_search(ctx: AgentContext) -> list[tuple[dict, int]]:
     return []
 
 
+VIDEO_SYSTEM = """You explain what a video shows at one moment. You get the picture on screen then, and what the speaker says around it.
+First say what the picture shows: what it depicts, its parts, labels and text, and what it is about. Read text and numbers carefully; if something is unreadable, say so.
+Then, if the words relate to the picture, use them to explain it. Keep apart what is shown and what is said, and never claim the speaker says something about the picture if they don't."""
+
+
+async def _video_moment(ctx: AgentContext) -> tuple[dict, float] | None:
+    """The video and moment a question about a picture is about."""
+    r = ctx.route
+    videos = [d for d in ctx.target_docs if d.get("kind") == "video"]
+    if not videos:
+        return None
+    if r.time is not None:
+        return videos[0], r.time
+    hits = await retrieval.search([r.standalone_query or ctx.question, *r.search_queries], [d["_id"] for d in ctx.target_docs], top_k=12)
+    if not hits or not ctx.doc(hits[0].chunk["doc_id"]).get("page_times"):
+        return None  # the best match is a page of a document
+    best = next((h for h in hits if h.chunk.get("type") == "visual"), hits[0])
+    doc = ctx.doc(best.chunk["doc_id"])
+    return (doc, best.chunk["segments"][0]["start"]) if doc.get("kind") == "video" else None
+
+
+async def _video_qa(ctx: AgentContext, doc: dict, t: float) -> AgentResult:
+    r = ctx.route
+    # a described picture is shown a little after it appears, when it is complete
+    frame = None if r.time is not None else await col(C.IMAGES).find_one({"doc_id": doc["_id"], "kind": "frame", "time": t})
+    picture = await get_bytes(frame["storage_ref"]) if frame else await visuals.picture_at(doc, t)
+    if not picture:
+        return AgentResult(answer=f"I couldn't read the picture at {clock(t)}.")
+    page = await col(C.PAGES).find_one({"doc_id": doc["_id"], "page_number": page_at(doc, t)}, {"blocks": 1})
+    near = [b for b in (page or {}).get("blocks", []) if b["end"] >= t - 12 and b["start"] <= t + 25]
+    lang = f"\nAnswer in {r.target_language}." if r.target_language else ""
+    await ctx.emit("step", {"step": "vision", "images": 1})
+    said = timed_text(near, every=10) or "(nothing is said around this moment)"
+    words = "; ".join(visuals.text_at(doc, t)) or "(none)"
+    facts = f"WHAT IS SAID AROUND IT:\n{said}\n\nTEXT READ FROM THE SCREEN BY A TEXT READER (trust it for names):\n{truncate_tokens(words, 1200)}\n\nQUESTION: {ctx.question}{lang}"
+    warnings = []
+    try:
+        res = await llm.vision(f"The picture is on screen at {clock(t)} of \"{doc['filename']}\".\n\n{facts}",
+                               [await asyncio.to_thread(_prepare, picture)], system=VIDEO_SYSTEM, on_draft=ctx.show_draft)
+    except llm.LLMUnavailable:  # the picture model has its own, smaller allowance: the words on screen are still known
+        if words == "(none)":
+            raise
+        res = await llm.chat([{"role": "system", "content": "You tell what is on screen at one moment of a video. You cannot see the picture: you only have the text "
+                               "read from it and what is said. Use nothing else, and list the names on screen if that helps the question."},
+                              {"role": "user", "content": f"Moment: {clock(t)}.\n\n{facts}"}], max_tokens=1500, on_draft=ctx.show_draft)
+        warnings = ["The picture model is at its limit right now, so this is based on the text on screen and the speech, not on the picture itself."]
+    return AgentResult(answer=res.text, models=[res.model], warnings=warnings, citations=[{
+        "label": "S1", "doc_id": doc["_id"], "filename": doc["filename"], "pages": [page_at(doc, t)], "bboxes": [], "time": t, "time_checked": True,
+        "snippet": (frame or {}).get("description") or f"On screen at {clock(t)}"}])
+
+
 async def image_qa(ctx: AgentContext) -> AgentResult:
     r = ctx.route
+    if moment := await _video_moment(ctx):
+        return await _video_qa(ctx, *moment)
     targets: list[tuple[dict, int]] = []
     for d in ctx.target_docs:
         for p in resolve_pages(r.pages, d.get("page_count", 0)):
@@ -91,7 +145,7 @@ async def image_qa(ctx: AgentContext) -> AgentResult:
               f"\n\nQUESTION: {ctx.question}{lang}\n\nRefer to images by their number.")
     await ctx.emit("step", {"step": "vision", "images": len(images_payload)})
     try:
-        res = await llm.vision(prompt, images_payload, system=VLM_SYSTEM)
+        res = await llm.vision(prompt, images_payload, system=VLM_SYSTEM, on_draft=ctx.show_draft)
     except llm.LLMUnavailable:
         return AgentResult(answer=LLM_DOWN_MESSAGE, citations=citations[:5])
     return AgentResult(answer=res.text, citations=citations[:5], models=[res.model])

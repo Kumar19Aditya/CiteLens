@@ -64,7 +64,9 @@ def history_text(ctx: AgentContext, turns: int | None = None, max_tokens: int = 
         lines.append(f"(Earlier conversation summary: {ctx.memory_summary})")
     for m in msgs:
         content = m.get("content")
-        if content is None:
+        if (m.get("meta") or {}).get("stopped"):
+            content = "[stopped by the user before it was checked]"
+        elif content is None:
             content = f"[{m.get('intent', 'response')} not stored]"
         lines.append(f"{m['role'].upper()}: {truncate_tokens(content, 300)}")
     return truncate_tokens("\n".join(lines), max_tokens)

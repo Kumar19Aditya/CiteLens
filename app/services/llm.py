@@ -5,10 +5,12 @@ cooldown (using Groq's retry-after); if *every* model is cooling down we wait fo
 earliest one instead of failing, until LLM_CALL_DEADLINE_S is exhausted.
 """
 import asyncio
+import json
 import logging
 import random
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 import httpx
@@ -28,6 +30,7 @@ class LLMResult:
     text: str
     model: str
     usage: dict = field(default_factory=dict)
+    cut: bool = False  # the reply reached its length limit
 
 
 _cooldowns: dict[str, float] = {}
@@ -90,6 +93,59 @@ def _clean(text: str) -> str:
     return _CITE.sub(lambda m: f"[{m.group(1)}]", text).strip()
 
 
+OnDraft = Callable[[str], Awaitable[None]]
+DRAFT_EVERY_S = 0.08
+
+
+def draft_text(raw: str) -> str:
+    """The part of an unfinished reply that can be shown: never reasoning, JSON, control words or half a citation."""
+    if "<think>" in raw and "</think>" not in raw:
+        return ""
+    text = _clean(raw)
+    head = text.lstrip()[:12]
+    if not head or head[0] in "{`" or '"clarify"' in text or head.startswith("NOT_FOUND"[: len(head)]):
+        return ""
+    opened = max(text.rfind("["), text.rfind("【"))
+    if opened >= 0 and not re.search(r"[]】]", text[opened:]) and len(text) - opened < 24:
+        text = text[:opened]
+    return text.rstrip()
+
+
+async def _stream(body: dict, on_draft: OnDraft) -> tuple[httpx.Response, dict | None]:
+    """Like a normal call, but passes on the text so far while it is being written.
+    Returns the response, and the finished message in the usual format if the call succeeded."""
+    async with _client().stream("POST", "/chat/completions", json={**body, "stream": True}) as resp:
+        if resp.status_code != 200:
+            await resp.aread()
+            return resp, None
+        raw, usage, last, shown = "", {}, 0.0, ""
+        finished, why = False, None
+        async for line in resp.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                finished = True
+                break
+            part = json.loads(payload)
+            if part.get("error"):
+                break
+            usage = (part.get("x_groq") or {}).get("usage") or part.get("usage") or usage
+            choice = (part.get("choices") or [{}])[0]
+            why = choice.get("finish_reason") or why
+            finished = finished or bool(why)
+            raw += (choice.get("delta") or {}).get("content") or ""
+            if raw and time.monotonic() - last >= DRAFT_EVERY_S:
+                last = time.monotonic()
+                if (text := draft_text(raw)) != shown:
+                    shown = text
+                    await on_draft(text)
+        if not finished:  # cut off half way: the caller tries the next model, so take the draft back
+            await on_draft("")
+            raise httpx.RemoteProtocolError("stream ended early")
+        return resp, {"choices": [{"message": {"content": raw}, "finish_reason": why}], "usage": usage}
+
+
 def _tier_models(tier: str) -> list[str]:
     if tier == "fast":
         return settings.llm_fast_models
@@ -106,6 +162,7 @@ async def chat(
     max_tokens: int = 1500,
     temperature: float = 0.1,
     reasoning_effort: str | None = None,
+    on_draft: OnDraft | None = None,
 ) -> LLMResult:
     """Call Groq with fallback across the tier's models. Raises LLMUnavailable only when
     every model failed and the deadline expired."""
@@ -139,14 +196,17 @@ async def chat(
                 body["max_tokens"] = max_tokens + 1024  # reasoning tokens count against the limit
             try:
                 async with _sem():
-                    resp = await _client().post("/chat/completions", json=body)
-            except (httpx.TimeoutException, httpx.TransportError) as e:
+                    if on_draft:
+                        resp, data = await _stream(body, on_draft)
+                    else:
+                        resp = await _client().post("/chat/completions", json=body)
+                        data = resp.json() if resp.status_code == 200 else None
+            except (httpx.TimeoutException, httpx.TransportError, ValueError) as e:
                 errors.append(f"{model}: {type(e).__name__}")
                 _cooldowns[model] = time.monotonic() + 5
                 continue
 
             if resp.status_code == 200:
-                data = resp.json()
                 text = _clean(data["choices"][0]["message"].get("content") or "")
                 if not text:
                     errors.append(f"{model}: empty content")
@@ -159,7 +219,7 @@ async def chat(
                         errors.append(f"{model}: invalid json")
                         hard_failed.add(model)
                         continue
-                return LLMResult(text=text, model=model, usage=data.get("usage", {}))
+                return LLMResult(text=text, model=model, usage=data.get("usage", {}), cut=data["choices"][0].get("finish_reason") == "length")
 
             detail = resp.text[:300]
             if resp.status_code == 429:
@@ -205,7 +265,7 @@ async def chat_json(messages: list[dict], **kw) -> tuple[dict | list, str]:
 
 
 async def vision(prompt: str, images_b64: list[tuple[str, str]], *, system: str | None = None,
-                 max_tokens: int = 1200) -> LLMResult:
+                 max_tokens: int = 1200, on_draft: OnDraft | None = None) -> LLMResult:
     """images_b64: list of (mime, base64)."""
     content: list[dict] = [{"type": "text", "text": prompt}]
     for mime, b64 in images_b64[:5]:  # Groq accepts up to 5 images per request
@@ -214,7 +274,7 @@ async def vision(prompt: str, images_b64: list[tuple[str, str]], *, system: str 
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": content})
-    return await chat(messages, tier="vision", max_tokens=max_tokens, temperature=0.1)
+    return await chat(messages, tier="vision", max_tokens=max_tokens, temperature=0.1, on_draft=on_draft)
 
 
 async def health() -> dict:

@@ -18,7 +18,7 @@ from app.config import settings
 from app.db import qdrant
 from app.db.mongo import C, col
 from app.db.storage import delete_ref, get_bytes, get_storage, save_to
-from app.services import docling_client, embeddings, llm, media
+from app.services import docling_client, embeddings, llm, media, visuals
 from app.services.chunking import build_chunks
 from app.services.extraction import doc_metadata, extract_page, open_document
 from app.utils.text import new_id, now, truncate_tokens
@@ -171,7 +171,7 @@ async def process_document(doc_id: str) -> None:
         title = (meta.get("title") or filename).strip()
         chunks = await asyncio.to_thread(build_chunks, page_records, title, meta.get("toc"))
         # ── 5. embedding + vector upsert (batched) ───────────────
-        await _index_chunks(doc_id, chunks)
+        await index_chunks(doc_id, chunks)
 
         # ── 6. profile for the router (best effort) ──────────────
         await _progress(doc_id, "profiling", 0, 1)
@@ -191,11 +191,12 @@ async def process_document(doc_id: str) -> None:
             t.cancel()
 
 
-async def _index_chunks(doc_id: str, chunks: list[dict]) -> None:
+async def index_chunks(doc_id: str, chunks: list[dict], linked: bool = True, report: bool = True) -> None:
+    """linked: each chunk knows its neighbours, which answers use for context."""
     for c in chunks:
         c["_id"] = new_id()
         c["doc_id"] = doc_id
-    for a, b in zip(chunks, chunks[1:]):
+    for a, b in zip(chunks, chunks[1:]) if linked else ():
         a["next_id"], b["prev_id"] = b["_id"], a["_id"]
     batch = 12  # the model is busy for one batch at a time, so questions asked meanwhile don't wait long
     for s in range(0, len(chunks), batch):
@@ -212,7 +213,8 @@ async def _index_chunks(doc_id: str, chunks: list[dict]) -> None:
             }))
         await qdrant.upsert_points(points)
         await col(C.CHUNKS).insert_many(part)
-        await _progress(doc_id, "embedding", min(s + batch, len(chunks)), len(chunks))
+        if report:
+            await _progress(doc_id, "embedding", min(s + batch, len(chunks)), len(chunks))
 
 
 async def _process_media(doc_id: str, doc_rec: dict) -> None:
@@ -257,12 +259,14 @@ async def _process_media(doc_id: str, doc_rec: dict) -> None:
                                                 "bbox": [0, 0, 960, 540], "mime": "image/jpeg", "storage_ref": ref, "created_at": now()})
             await _progress(doc_id, "chunking", i + 1, len(pages))
     chunks = media.build_chunks(pages, Path(filename).stem)
-    await _index_chunks(doc_id, chunks)
+    await index_chunks(doc_id, chunks)
     await _progress(doc_id, "profiling", 0, 1)
     await _set(doc_id, status="ready", page_count=len(pages), chunk_count=len(chunks), image_count=0, ocr_pages=0,
                metadata={"language": language} if language else {}, page_times=[[p["time_start"], p["time_end"]] for p in pages],
                profile=await _profile(doc_id, filename, [p["text"] for p in pages]),
                progress={"stage": "done", "done": 1, "total": 1, "percent": 100})
+    if info.video:
+        visuals.start(doc_id)
     log.info("Recording %s ready: %s, %d segments, %d chunks", doc_id, media.clock(info.duration), len(segments), len(chunks))
 
 
@@ -307,6 +311,8 @@ def _ocr_enabled() -> bool:
 
 async def _cleanup_derived(doc_id: str) -> None:
     """Remove derived data (for reprocessing) but keep the original file."""
+    await visuals.cancel(doc_id)
+    await col(C.DOCUMENTS).update_one({"_id": doc_id}, {"$unset": {"visuals": 1, "screen_text": 1}})
     images = col(C.IMAGES)
     d = await col(C.DOCUMENTS).find_one({"_id": doc_id}, {"file_ref": 1, "media_ref": 1})
     if d and d.get("media_ref") and d["media_ref"] != d["file_ref"]:
@@ -388,9 +394,11 @@ async def resume_interrupted() -> None:
         await _queue.put(d["_id"])
     async for d in col(C.DOCUMENTS).find({"status": "deleting"}, {"_id": 1}):
         await request_delete(d["_id"])
+    await visuals.resume()
 
 
 async def stop_workers() -> None:
+    await visuals.stop_all()
     for t in _workers:
         t.cancel()
     _workers.clear()

@@ -36,7 +36,7 @@ TRANSLATE_SYSTEM = """You are a professional translator. Translate the given doc
 
 
 async def _map_summary(doc: dict, batch: dict, focus: str | None) -> tuple[str, str | None]:
-    key = cache_key("sum", doc["_id"], batch["pages"], (focus or "") + ("|timed" if doc.get("page_times") else ""))
+    key = cache_key("sum", doc["_id"], batch["pages"], (focus or "") + (f"|timed{len((doc.get('screen_text') or {}).get('lines') or [])}" if doc.get("page_times") else ""))
     cached = await cache_get(key)
     if cached:
         return cached, None
@@ -90,6 +90,11 @@ async def _reduce(parts: list[str], doc: dict) -> list[str]:
 async def summarize_doc(ctx: AgentContext, doc: dict, pages: list[int] | None) -> tuple[str, list[str], list[int]]:
     page_docs = await load_pages(doc["_id"], pages, {"text": 1, "page_number": 1})
     recording = bool(doc.get("page_times"))
+    for p in page_docs if recording else []:  # what is written on screen belongs to the story too
+        start, end = doc["page_times"][min(p["page_number"], len(doc["page_times"])) - 1]
+        shown = "; ".join(x["text"] for x in (doc.get("screen_text") or {}).get("lines") or [] if start <= x["start"] < end)
+        if shown:
+            p["text"] += f"\n(text on screen) {truncate_tokens(shown, 700)}"
     batches = page_batches(page_docs, number=not recording)  # without page marks the model uses the [m:ss] ones
     if not batches:
         return "_This document has no extractable text._", [], []
@@ -142,7 +147,7 @@ async def summary(ctx: AgentContext) -> AgentResult:
         res = await llm.chat(
             [{"role": "system", "content": FINAL_SYSTEM},
              {"role": "user", "content": f"USER REQUEST: {instructions}\n\nSECTION SUMMARIES:\n{truncate_tokens(combined, settings.MAP_BATCH_TOKENS + 800)}"}],
-            tier="main", max_tokens=1800,
+            tier="main", max_tokens=1800, on_draft=ctx.show_draft,
         )
         answer, models = res.text, models + [res.model]
         warnings = []

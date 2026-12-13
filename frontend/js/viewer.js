@@ -3,6 +3,14 @@
 import { api } from './api.js';
 import { clock, copyText, docIcon, docLength, el, esc, icon, isRecording, modal, toast } from './ui.js';
 
+/** How far the search through the pictures of a video is. */
+function visualState(d) {
+  const v = d.visuals;
+  if (d.kind === 'video' && d.screen_text?.state === 'reading') return ` · reading text on screen${d.screen_text.total ? ` ${d.screen_text.done} of ${d.screen_text.total}` : '…'}`;
+  if (d.kind !== 'video' || !v) return '';
+  return { finding: ' · looking for pictures…', describing: ` · describing pictures ${v.done} of ${v.total}`, waiting: ` · pictures ${v.done} of ${v.total}, waiting for the Groq limit`, paused: ` · ${v.done} of ${v.total} pictures described` }[v.state] || '';
+}
+
 const TABS = [
   ['page', 'Page', 'eye'],
   ['text', 'Text', 'text'],
@@ -112,7 +120,15 @@ export class Viewer {
       });
       api.transcript(this.docId).then((r) => {
         if (this.player !== player) return;
-        this.said = r.segments.map((s, i) => ({ ...s, node: el('button', { dataset: { i } }, el('time', { text: clock(s.start) }), el('span', { text: s.text })) }));
+        const shown = (r.visuals || []).map((v) => ({ ...v, seen: true, text: [v.description, v.text].filter(Boolean).join(' ') }));
+        for (const x of r.screen_text || []) { // texts that appear together become one row
+          const p = shown.findLast((v) => v.words && Math.abs(v.start - x.start) < 0.6);
+          if (p) p.text += ` · ${x.text}`; else shown.push({ start: x.start, end: x.end, seen: true, words: true, text: x.text });
+        }
+        this.said = [...r.segments, ...shown].sort((a, b) => a.start - b.start || (b.seen ? 1 : -1)).map((s, i) => ({ ...s,
+          node: s.words ? el('button', { class: 'seen words', dataset: { i }, title: 'Text on screen' }, el('time', { text: clock(s.start) }), el('span', { text: s.text }))
+            : s.seen ? el('button', { class: 'seen', dataset: { i }, title: 'Shown on screen' }, el('time', { text: clock(s.start) }), el('img', { src: api.imageUrl(s.image_id), loading: 'lazy', alt: '' }), el('span', { text: s.description || s.text }))
+            : el('button', { dataset: { i } }, el('time', { text: clock(s.start) }), el('span', { text: s.text })) }));
         lines.replaceChildren(...this.said.map((s) => s.node));
         this.follow(true);
       }).catch((e) => { if (this.player === player) lines.innerHTML = `<div class="empty small"><p>${esc(e.message)}</p></div>`; });
@@ -133,7 +149,7 @@ export class Viewer {
   /** Mark the line being said, and keep it in view while playing. */
   follow(jump = false) {
     const t = this.player.currentTime + 0.05;
-    const now = this.said.findLast((s) => s.start <= t);
+    const now = this.said.findLast((s) => !s.seen && s.start <= t);
     if (now === this.now && !jump) return;
     this.now?.node.classList.remove('now');
     this.now = now;
@@ -151,7 +167,7 @@ export class Viewer {
     this.root.classList.toggle('recording', rec);
     this.root.querySelector('.vt-icon').innerHTML = icon(docIcon(d), 18);
     this.root.querySelector('.vt-name').textContent = d.filename;
-    this.root.querySelector('.vt-meta').textContent = rec ? docLength(d) : [`${d.page_count ?? '?'} pages`, `${d.chunk_count ?? 0} chunks`, `${d.image_count ?? 0} images`].join(' · ');
+    this.root.querySelector('.vt-meta').textContent = rec ? `${docLength(d)}${visualState(d)}` : [`${d.page_count ?? '?'} pages`, `${d.chunk_count ?? 0} chunks`, `${d.image_count ?? 0} images`].join(' · ');
     this.root.querySelector('[data-act="download"]').href = api.fileUrl(d.id);
     this.root.querySelector('.page-total').textContent = `/ ${d.page_count || 1}`;
     this.pageInput.max = d.page_count || 1;

@@ -8,7 +8,7 @@ from app.agents import history, qa, router, summarize, verify, vision
 from app.agents.base import LLM_DOWN_MESSAGE, AgentContext, AgentResult, Emit, Route
 from app.config import settings
 from app.db.mongo import C, col
-from app.services import llm
+from app.services import llm, visuals
 from app.utils.text import new_id, now, truncate_tokens
 
 log = logging.getLogger(__name__)
@@ -62,6 +62,7 @@ async def _recent_history(session_id: str) -> list[dict]:
 async def handle(session: dict, question: str, options: dict | None = None, emit: Emit | None = None) -> dict:
     options = options or {}
     t0 = time.monotonic()
+    visuals.user_is_asking()
 
     async def _emit(event: str, data: dict) -> None:
         if emit:
@@ -87,6 +88,7 @@ async def handle(session: dict, question: str, options: dict | None = None, emit
     ctx = AgentContext(session=session, question=question, docs=docs, route=Route(), history=history_msgs,
                        memory_summary=session.get("memory_summary"), options=options, emit=_emit)
     await _emit("step", {"step": "routing"})
+    stopped = False  # the user pressed Stop, which cancels this task
     try:
         forced = options.get("intent")
         if forced in AGENTS:
@@ -95,19 +97,27 @@ async def handle(session: dict, question: str, options: dict | None = None, emit
         else:
             ctx.route = await router.route(ctx)
         ctx.route = router.validate(ctx.route, ctx)
+    except asyncio.CancelledError:
+        stopped = True
     except Exception:  # noqa: BLE001
         log.exception("routing failed")
         ctx.route = router.rule_route(question)
-    await _emit("route", ctx.route.to_dict())
+    if not stopped:
+        await _emit("route", ctx.route.to_dict())
 
     intent = ctx.route.intent
     try:
+        if stopped:
+            raise asyncio.CancelledError
         if intent in NEEDS_DOCS and not docs:
             msg = ("No processed documents are attached to this session yet."
                    + (f" Still processing: {', '.join(pending)}." if pending else " Upload a document and add it to the session."))
             result = AgentResult(answer=msg)
         else:
             result = await AGENTS[intent](ctx)
+    except asyncio.CancelledError:
+        stopped = True
+        result = AgentResult(answer=ctx.draft)  # keep what was shown; it is marked as unchecked
     except llm.LLMUnavailable as e:
         log.warning("LLM unavailable for intent %s: %s", intent, e)
         result = AgentResult(answer=LLM_DOWN_MESSAGE, warnings=[str(e)[:300]])
@@ -124,7 +134,7 @@ async def handle(session: dict, question: str, options: dict | None = None, emit
         "response_stored": result.store_response, "intent": intent, "reply_to": user_msg["_id"],
         "citations": result.citations if result.store_response else [],
         "meta": {"route": ctx.route.to_dict(), "models": result.models, "grounded": result.grounded,
-                 "warnings": result.warnings, "elapsed_s": elapsed, "clarify": result.data.get("clarify")},
+                 "warnings": result.warnings, "elapsed_s": elapsed, "clarify": result.data.get("clarify"), "corrected": ctx.corrected, "stopped": stopped},
         "created_at": now(),
     }
     await col(C.MESSAGES).insert_one(assistant_msg)
@@ -144,6 +154,8 @@ async def handle(session: dict, question: str, options: dict | None = None, emit
         "grounded": result.grounded,
         "warnings": result.warnings + ([f"Still processing: {', '.join(pending)}"] if pending else []),
         "data": result.data,
+        "corrected": ctx.corrected,
+        "stopped": stopped,
         "route": ctx.route.to_dict(),
         "models": result.models,
         "response_stored": result.store_response,

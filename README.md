@@ -55,12 +55,13 @@ FastAPI serves the web UI from `frontend/` at http://localhost:8000/. It's plain
 | `js/app.js` | App shell: routing, projects, sessions, topbar, composer, polling |
 | `js/pages.js` | Home, Projects, Project and Documents pages; cards are updated in place |
 | `js/uploads.js` | Centered upload dialog: progress, run in background, cancel |
-| `js/chat.js` | Chat thread: streaming agent timeline, animated answers, clickable citations, interactive proofread view |
+| `js/chat.js` | Chat thread: live drafts, Stop, checked answers, clickable citations, interactive proofread view |
+| `js/intro.js` | Opening animation: once per browser tab, skippable, off when the system asks for reduced motion |
 | `js/viewer.js` | Document viewer: page render with highlighted source boxes, chunk-map overlay, extracted text, images, info/TOC |
 | `js/api.js` | REST client plus SSE client for `/chat/stream` |
 | `js/markdown.js` | Safe markdown renderer (escapes input first) |
 | `js/ui.js` | Icons, toasts, modals, helpers |
-| `css/styles.css` | Dark and light themes, animations, responsive layout; respects reduced-motion settings |
+| `css/styles.css` | Dark and light themes, responsive layout; respects reduced-motion settings |
 
 To host the UI on another origin, set `window.ASK_AI_API = "http://api-host:8000"` before `app.js` loads.
 
@@ -89,9 +90,15 @@ Upload a recording (MP4, MOV, MKV, WebM, MP3, WAV, M4A and more, up to `MAX_MEDI
 - **Playback:** files browsers can't play are converted to MP4 or M4A. `GET /documents/{id}/media` supports seeking; `GET /documents/{id}/transcript` returns the timed text.
 - **Times:** "What is said at 2:15?" and "Play 3 minutes 20 seconds" go straight to that moment.
 - **Names:** Whisper may misspell names. A name in the question is matched to one that *sounds the same*, and the answer says so. Similar but different names (prednisone / prednisolone) are never matched.
-- **Limit:** only speech is searchable, not what is shown on screen.
+- **Text in videos:** signs, slides, lists and captions are read on this machine (RapidOCR from the Docling environment), without using Groq. Every name is searchable with its time. At most `MAX_SCREEN_READS` (300) pictures per video are read, spread over its length; `READ_SCREEN_TEXT=false` turns it off. It reads Latin and Chinese letters; other scripts, such as Hindi, are not read yet.
+- **Not finished yet:** when a video has not been looked at completely, an answer such as "not found" says so.
+- **Pictures in videos:** after a video is ready, its distinct pictures (slides, diagrams, screens) are described by the vision model in the background, so "Where does it show a neuron diagram?" finds them even when nobody talks about them. "What is shown at 2:15?" looks at the exact frame. At most `MAX_VIDEO_PICTURES` (40) per video; on longer ones the longest-shown pictures from every part are used. Set `DESCRIBE_VIDEO=false` to turn it off.
 
 ffmpeg is used from the system, or from the `imageio-ffmpeg` package.
+
+## Live answers
+
+Answers appear while they are being written, marked **Checking…**. `draft` events carry the whole text so far. After the check the label becomes **Verified** and the sources appear; if unsupported statements were removed, a note says how many. **Stop** ends the answer, and its text is kept as "Stopped, not checked" and not used as context later.
 
 ## Clarifying questions
 
@@ -175,7 +182,8 @@ POST   /sessions {name, doc_ids}        · GET/PATCH/DELETE /sessions/{id}
 POST   /sessions/{id}/documents {doc_ids} · DELETE /sessions/{id}/documents/{doc_id}
 GET    /sessions/{id}/messages          · DELETE (clear memory)
 POST   /sessions/{id}/chat {question, doc_ids?, target_language?, intent?}
-POST   /sessions/{id}/chat/stream       SSE: step / route / progress / final
+POST   /sessions/{id}/chat/stream       SSE: step / route / progress / draft / final
+POST   /sessions/{id}/chat/stop         stop the answer being written
 ```
 
 The chat response includes `answer`, `intent`, `citations` (doc, pages, bboxes, snippet), `grounded`, `warnings`, `data` (structured results such as proofreading issues), `route` and `models`.

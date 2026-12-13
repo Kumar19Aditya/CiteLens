@@ -57,6 +57,8 @@ class ChatResponse(BaseModel):
     warnings: list[str]
     data: dict[str, Any]
     route: dict[str, Any]
+    corrected: int = Field(0, description="Unsupported statements removed after checking")
+    stopped: bool = Field(False, description="Stopped by the user; the text was not checked")
     models: list[str]
     response_stored: bool
     elapsed_s: float
@@ -65,7 +67,8 @@ class ChatResponse(BaseModel):
 def doc_out(d: dict) -> dict:
     return {
         "id": d["_id"], "filename": d["filename"], "project_id": d.get("project_id"), "status": d.get("status"),
-        "kind": d.get("kind") or "document", "duration": d.get("duration"), "progress": d.get("progress"),
+        "kind": d.get("kind") or "document", "duration": d.get("duration"), "visuals": d.get("visuals"),
+        "screen_text": {k: v for k, v in d["screen_text"].items() if k != "lines"} if d.get("screen_text") else None, "progress": d.get("progress"),
         "error": d.get("error"), "size_bytes": d.get("size"), "content_type": d.get("content_type"),
         "page_count": d.get("page_count"), "chunk_count": d.get("chunk_count"), "image_count": d.get("image_count"),
         "ocr_pages": d.get("ocr_pages"), "profile": d.get("profile"),

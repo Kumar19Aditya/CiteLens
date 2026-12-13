@@ -1,35 +1,6 @@
-// Pointer-driven interactions: card spotlight and tilt, page scrubbing on document cards,
-// and citation previews. Everything is delegated, so it works for cards added later.
+// Pointer-driven interactions: page scrubbing on document cards and citation previews. Everything is delegated, so it works for cards added later.
 import { api } from './api.js';
 import { clock, el, esc, icon } from './ui.js';
-
-const calm = matchMedia('(prefers-reduced-motion: reduce)');
-const CARDS = '.dcard, .pcard, .scard, .tile, .sugg';
-
-export function initCardEffects(root) {
-  let queued = null;
-  root.addEventListener('pointermove', (e) => {
-    if (e.pointerType === 'touch') return;
-    const first = !queued;
-    queued = e;
-    if (first) requestAnimationFrame(() => { const ev = queued; queued = null; apply(ev); });
-  });
-  function apply(e) {
-    const card = e.target.closest?.(CARDS);
-    if (!card) return;
-    const r = card.getBoundingClientRect();
-    card.style.setProperty('--mx', `${e.clientX - r.left}px`);
-    card.style.setProperty('--my', `${e.clientY - r.top}px`);
-    if (card.matches('.pcard') && !calm.matches) {
-      card.style.setProperty('--ry', `${((e.clientX - r.left) / r.width - 0.5) * 9}deg`);
-      card.style.setProperty('--rx', `${(0.5 - (e.clientY - r.top) / r.height) * 9}deg`);
-    }
-  }
-  root.addEventListener('pointerout', (e) => {
-    const card = e.target.closest?.('.pcard');
-    if (card && !card.contains(e.relatedTarget)) { card.style.setProperty('--rx', '0deg'); card.style.setProperty('--ry', '0deg'); }
-  });
-}
 
 /** Move the pointer across a card's preview to flip through the document's pages. */
 export function initScrub(root, docOf) {

@@ -14,7 +14,7 @@ import re
 from app.agents.base import INTENTS, AgentContext, Route
 from app.agents.common import history_text
 from app.services import llm
-from app.services.media import clock
+from app.services.media import clock, page_at
 from app.utils.text import truncate_tokens
 
 log = logging.getLogger(__name__)
@@ -33,7 +33,8 @@ R_ORD = re.compile(r"\b(" + "|".join(ORDINALS) + r")\s+page", re.I)
 R_TIME = re.compile(r"(?<![\d:])(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)(?![\d:])(?!\s*[ap]\.?m)|"
                     r"\b(\d{1,3})\s*(?:minutes?|mins?)\b(?:\s*(?:and\s*)?(\d{1,2})\s*(?:seconds?|secs?)\b)?\s*(?:mark|into|in\b)|"
                     r"\b(?:at|around)\s+(?:the\s+)?(\d{1,3})\s*(?:minutes?|mins?)\b(?:\s*(?:and\s*)?(\d{1,2})\s*(?:seconds?|secs?)\b)?", re.I)
-R_PLAYBACK = re.compile(r"\b(sa(?:y|ys|id|ying)|talk\w*|speak\w*|mention\w*|discuss\w*|video|audio|recording|clip|play|jump|go\s+to|take\s+me|moment|mark)\b", re.I)
+R_PLAYBACK = re.compile(r"\b(sa(?:y|ys|id|ying)|talk\w*|speak\w*|mention\w*|discuss\w*|video|audio|recording|clip|play|jump|go\s+to|take\s+me|moment|mark|frame|screen|shown?|visible|picture|image)\b", re.I)
+R_SECONDS = re.compile(r"(?<![\d:.])(\d{1,4})\s*(?:-\s*)?(?:seconds?|secs?|s)\b", re.I)
 R_HISTORY = re.compile(
     r"\b((my|previous|earlier|past|last|prior|all)\s+(questions?|queries|chats?|messages?|conversation)|"
     r"what\s+(did|have)\s+i\s+(ask|say|said|asked)|chat\s+history|conversation\s+history|"
@@ -43,6 +44,8 @@ R_TRANSLATE = re.compile(r"\btranslat\w*\b", re.I)
 R_LANG = re.compile(r"\b(?:in|into|to)\s+(" + "|".join(LANGS) + r")\b", re.I)
 R_IMAGE = re.compile(r"\b(images?|pictures?|photos?|photographs?|figures?|fig\.?|diagrams?|charts?|graphs?|"
                      r"illustrations?|logos?|screenshots?|visuals?|drawings?|maps?|plots?|infographics?)\b", re.I)
+R_SEEN = re.compile(r"\b(show(?:n|s|ing)?|see[ns]?|visible|display(?:ed|s)?|on\s+(?:the\s+)?screen|slides?|appears?|look(?:s|ing)?\s+like)\b", re.I)
+R_SAID = re.compile(r"\b(sa(?:y|ys|id|ying)|talk\w*|speak\w*|mention\w*|explain\w*|discuss\w*|tell\w*)\b", re.I)
 R_PROOF = re.compile(r"\b(spell\w*|grammar\w*|grammatical|typos?|proof\s?read\w*|punctuation|misspell\w*)\b", re.I)
 R_SMALLTALK = re.compile(r"^\s*(hi+|hello|hey|hii+|yo|thanks?|thank\s+you|ok(ay)?|cool|great|good\s+(morning|"
                          r"afternoon|evening|night)|bye|who\s+are\s+you|what\s+can\s+you\s+do)\W*$", re.I)
@@ -69,8 +72,9 @@ def extract_pages(q: str) -> list[int]:
 def extract_time(q: str) -> float | None:
     """A moment in a recording: "at 2:15", "1:02:15", "at 3 minutes 20 seconds", "5 min into the video"."""
     m = R_TIME.search(q)
-    if not m:
-        return None
+    if not m:  # "the 53 sec frame"
+        s = R_SECONDS.search(q)
+        return int(s[1]) if s and R_PLAYBACK.search(q) else None
     if m[3]:
         return int(m[1] or 0) * 3600 + int(m[2]) * 60 + int(m[3])
     # "blood pressure at 10 minutes" is about a patient, not about the recording
@@ -114,7 +118,7 @@ Intents:
 - summary: summarise / overview of the whole document or of a page range.
 - translation: translate the document, some pages, or the assistant's previous answer.
 - chat_history: about this conversation itself ("what were my previous questions", "what did you say about X").
-- image_qa: about an image, figure, chart, diagram, photo on the page(s).
+- image_qa: about an image, figure, chart, diagram, photo on the page(s), or about what is shown on screen in a video.
 - proofread: find spelling, grammar or punctuation errors.
 - smalltalk: greetings, thanks, "what can you do".
 - out_of_context: clearly unrelated to the documents AND not general conversation (e.g. weather, sports scores, writing unrelated code). If the question could plausibly be answered by the documents, choose contextual instead — when unsure, never choose out_of_context.
@@ -219,8 +223,11 @@ def validate(r: Route, ctx: AgentContext) -> Route:
     t = extract_time(ctx.question) if recordings and r.intent in ("page_content", "contextual", "image_qa", "out_of_context") else None
     if t is not None and any(t <= d["duration"] for d in recordings):
         doc = next(d for d in recordings if t <= d["duration"])
-        r.intent, r.doc_ids, r.time, r.raw_text = "page_content", [doc["_id"]], float(t), False
-        r.pages = [next((i for i, (_, end) in enumerate(doc["page_times"], 1) if t < end), len(doc["page_times"]))]
+        # "what is shown at 2:15" needs the picture; "what is said at 2:15" only the words; otherwise look at both
+        seen = R_SEEN.search(ctx.question) or R_IMAGE.search(ctx.question)
+        picture = doc.get("kind") == "video" and (seen or not R_SAID.search(ctx.question))
+        r.intent = "image_qa" if picture else "page_content"
+        r.doc_ids, r.time, r.raw_text, r.pages = [doc["_id"]], float(t), False, [page_at(doc, t)]
     if r.intent == "page_content" and not r.pages:
         r.intent = "contextual"
     if not r.standalone_query:
