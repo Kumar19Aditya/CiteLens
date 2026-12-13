@@ -1,0 +1,6 @@
+PDF    CDC, MMWR Recommendations and Reports 73(5), 29 Aug 2024: "Prevention and Control of Seasonal Influenza with Vaccines". Public domain.
+       https://www.cdc.gov/mmwr/volumes/73/rr/rr7305a1.htm
+Audio  CDC podcast, 9 Jul 2024: "The Importance of Flu Vaccine for Children". https://tools.cdc.gov/podcasts/
+Video  "Influenza A virus", VideoWiki / Wikimedia Commons. Each picture's author and licence is shown in the video itself.
+       https://commons.wikimedia.org/wiki/File:En.Video-Influenza_A_virus.webm
+Text   "Clinic leaflet draft" was written for this demo, with deliberate mistakes.

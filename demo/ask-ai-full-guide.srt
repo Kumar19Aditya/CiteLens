@@ -1,0 +1,155 @@
+1
+00:00:01,000 --> 00:00:10,019
+This is ASK AI. It reads your documents, listens to your recordings, and watches your videos. Then you can ask it anything, and check every answer.
+
+2
+00:00:10,419 --> 00:00:21,980
+In the next few minutes, we will see how it works, from the first upload to the last feature. Our example is about the flu: a report from the CDC, a podcast, and an educational video.
+
+3
+00:00:24,530 --> 00:00:35,079
+This is the home page. You can ask a question right here, in the middle. Below are your most recent documents. And on the left, your sessions, which we will come to in a moment.
+
+4
+00:00:35,630 --> 00:00:46,469
+Let's begin with uploading. Choose your files, or simply drop them anywhere on the page. PDF, e-books, text, scanned pages, photos, audio and video all work.
+
+5
+00:00:46,820 --> 00:00:52,500
+Each file shows its own progress. First it is uploaded, then ASK AI starts to read it.
+
+6
+00:00:54,299 --> 00:01:05,679
+And you don't have to wait. Click Run in background, and the window becomes a small note in the corner. The work continues while you do something else. You will get a message as soon as each file is ready.
+
+7
+00:01:10,230 --> 00:01:12,950
+So, what happens in the background? Four steps.
+
+8
+00:01:13,400 --> 00:01:25,719
+One. Read. For documents, it recognises the layout: headings, columns, and tables. Scanned pages are read too. For recordings, it writes down every word, together with the exact time.
+
+9
+00:01:26,170 --> 00:01:30,730
+Two. Look. In a video, it finds each new picture, and describes what is shown.
+
+10
+00:01:31,180 --> 00:01:37,970
+Three. Split. Everything is divided into short passages, and each one remembers its page, or its second.
+
+11
+00:01:38,420 --> 00:01:48,409
+Four. Index. Every passage is stored by its meaning, not only by its words. That is how a question can find the right place, even when you phrase it differently.
+
+12
+00:01:49,310 --> 00:01:55,100
+Here is everything you have uploaded. Move the mouse across a card, and you can flip through its pages.
+
+13
+00:01:55,500 --> 00:02:00,819
+From here you can ask about one document, open it, move it, process it again, or delete it.
+
+14
+00:02:01,469 --> 00:02:06,629
+Now, sessions. A session is one conversation, with the documents you choose for it.
+
+15
+00:02:07,129 --> 00:02:19,299
+Give it a name, pick the files, and you're ready. Each session remembers its own questions, so you can ask follow-ups, and come back to it another day. You can also add or remove documents at any time.
+
+16
+00:02:20,150 --> 00:02:25,719
+Let's ask something. How many doses does a six year old need, if they have never had a flu vaccine?
+
+17
+00:02:26,120 --> 00:02:35,750
+The answer appears while it is being written. Notice the word checking. ASK AI compares every statement with your document, before it calls the answer verified.
+
+18
+00:02:36,050 --> 00:02:41,840
+And you can check it yourself. Click on the source, and the exact page opens, with the passage marked.
+
+19
+00:02:42,289 --> 00:02:48,389
+Follow-up questions work as well. And how far apart? It knows we are still talking about the same child.
+
+20
+00:02:49,340 --> 00:02:55,289
+Sometimes a question isn't complete. What is the dose volume? There are several vaccines in this report.
+
+21
+00:02:55,889 --> 00:03:00,479
+So instead of guessing, it asks which one you mean. One click, and you have your answer.
+
+22
+00:03:04,140 --> 00:03:08,630
+And if something isn't in your documents, it says so. It doesn't invent an answer.
+
+23
+00:03:10,090 --> 00:03:15,759
+Is an answer getting too long? Press stop. The text stays, and it is clearly marked as not checked.
+
+24
+00:03:17,509 --> 00:03:22,109
+Now the podcast. We ask, why do children need a flu vaccine every year?
+
+25
+00:03:22,310 --> 00:03:27,500
+The answer was spoken, not written. So the player opens, and starts at that very moment.
+
+26
+00:03:27,700 --> 00:03:38,699
+[CDC podcast plays]
+
+27
+00:03:39,150 --> 00:03:44,050
+Video works in the same way, with one big difference. ASK AI can also see.
+
+28
+00:03:44,450 --> 00:03:50,850
+What does the picture at forty seconds show? It looks at the screen, reads the labels, and explains the diagram.
+
+29
+00:03:53,800 --> 00:04:01,640
+You can search for pictures too. Where does it show an emergency hospital? Nobody has to say it. It finds the photo, and goes there.
+
+30
+00:04:02,040 --> 00:04:06,729
+[The video plays from the photo]
+
+31
+00:04:06,979 --> 00:04:18,199
+The buttons above the question box are for special jobs. Summarize reads the whole document, or the whole recording. In a recording, every time is a link. Click it, and it plays.
+
+32
+00:04:22,349 --> 00:04:26,109
+Translate keeps the structure of the page, in the language you choose.
+
+33
+00:04:29,199 --> 00:04:34,829
+Images is for charts and diagrams. Here, it explains a decision chart in the report.
+
+34
+00:04:41,249 --> 00:04:46,579
+And Proofread finds spelling and grammar mistakes. Here is a leaflet with a few on purpose.
+
+35
+00:04:49,499 --> 00:04:58,509
+If you work on several topics, use projects. A project keeps its own documents and sessions together. Nothing from another project gets mixed in.
+
+36
+00:04:59,259 --> 00:05:09,089
+Two more things. Press control and K to jump to any document or session, or to ask a question from anywhere. And choose the look you prefer, dark or light.
+
+37
+00:05:11,139 --> 00:05:13,559
+To finish, here is how every answer is made.
+
+38
+00:05:14,009 --> 00:05:27,669
+ASK AI works out what you need. It searches by meaning, and by exact words. It writes an answer, using only the passages it found. It checks that answer against them. And it shows you where everything comes from.
+
+39
+00:05:28,919 --> 00:05:34,109
+One place for everything you read, hear, and watch. ASK AI. Answers you can check.
